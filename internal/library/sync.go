@@ -1114,6 +1114,12 @@ func LibraryBookID(item audible.Book) string {
 	return item.BestID()
 }
 
+// AudibleBookDownloadable bridges go-audible v0.3.0's missing Lecture content
+// type classification until Audplexus can consume a release with that fix.
+func AudibleBookDownloadable(item audible.Book) bool {
+	return item.Downloadable() || strings.EqualFold(strings.TrimSpace(item.ContentType), "lecture")
+}
+
 func libraryBookID(item audible.Book) string {
 	return LibraryBookID(item)
 }
@@ -1366,7 +1372,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		// no trace of WHY something was missing. Record them as unavailable
 		// instead — they show under the Unavailable tab with the content type
 		// as the reason, and count toward per-account ownership.
-		if !item.Downloadable() {
+		if !AudibleBookDownloadable(item) {
 			reason := "Not downloadable from Audible"
 			if ct := strings.TrimSpace(item.ContentType); ct != "" {
 				reason = "Not downloadable from Audible (content type: " + ct + ")"
@@ -1437,7 +1443,11 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 
 		// Preserve local status, denial reason, and file metadata for existing books.
 		if existing != nil {
-			if book.Status == "" {
+			if existing.Status == database.BookStatusUnavailable && existing.FilePath == "" &&
+				isNotDownloadableReason(existing.UnavailableReason) {
+				book.Status = database.BookStatusNew
+				book.UnavailableReason = ""
+			} else if book.Status == "" {
 				book.Status = existing.Status
 				book.UnavailableReason = existing.UnavailableReason
 			}
@@ -1614,6 +1624,11 @@ func parseAudibleDate(raw string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+func isNotDownloadableReason(reason string) bool {
+	const prefix = "Not downloadable from Audible"
+	return reason == prefix || strings.HasPrefix(reason, prefix+" (content type: ")
 }
 
 func convertBook(b audible.Book) database.Book {

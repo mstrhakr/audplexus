@@ -106,3 +106,44 @@ func TestSyncRefreshesOneThousandTitlesWithoutRequestingLicenses(t *testing.T) {
 		t.Fatalf("sync changed historical denial: %+v", denied)
 	}
 }
+
+func TestSyncRestoresPreviouslyNonDownloadableLecture(t *testing.T) {
+	ctx := context.Background()
+	service := newTestSyncService(t)
+	stale := database.Book{
+		ASIN:              "B000000073",
+		Title:             "Great Courses lecture",
+		Status:            database.BookStatusUnavailable,
+		UnavailableReason: "Not downloadable from Audible (content type: Lecture)",
+	}
+	if err := service.db.UpsertBook(ctx, &stale); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"items":[{"asin":"B000000073","title":"Great Courses lecture","content_type":"Lecture"}],"total_results":1}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+	client := audible.NewClient(audible.MarketplaceUS)
+	client.SetAPIEndpoint(upstream.URL)
+	client.SetCredentials(syncLicenseTestCredentials(t))
+	service.client = client
+
+	added, err := service.doAudibleSync(ctx, &database.SyncHistory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 0 {
+		t.Fatalf("sync added %d books, want 0 for an existing title", added)
+	}
+
+	got, err := service.db.GetBookByASIN(ctx, stale.ASIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != database.BookStatusNew || got.UnavailableReason != "" {
+		t.Fatalf("lecture status = %q with reason %q, want new with no reason", got.Status, got.UnavailableReason)
+	}
+}
