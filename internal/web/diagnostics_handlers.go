@@ -1776,7 +1776,7 @@ func (s *Server) handleDiagnosticsASINProbe(c *gin.Context) {
 				p.ContentType = item.ContentType
 				p.FormatType = item.FormatType
 				p.DeliveryType = item.ContentDeliveryType
-				p.Downloadable = library.AudibleBookDownloadable(*item)
+				p.Downloadable = item.Downloadable()
 				if c.Query("check_license") == "true" {
 					p.EntitlementChecked = true
 					if ok, cdErr := acct.Client.CanDownload(probeCtx, *item); cdErr != nil {
@@ -1873,7 +1873,7 @@ func (s *Server) handleDiagnosticsAccountInventory(c *gin.Context) {
 				continue
 			}
 			apiASINs[id] = struct{}{}
-			if library.AudibleBookDownloadable(b) {
+			if b.Downloadable() {
 				inv.Downloadable++
 			} else {
 				inv.NonDownload++
