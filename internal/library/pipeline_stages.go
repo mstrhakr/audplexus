@@ -8,13 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/mstrhakr/audplexus/internal/audnexus"
 	"github.com/mstrhakr/audplexus/internal/database"
 	"github.com/mstrhakr/audplexus/internal/logging"
 	"github.com/mstrhakr/audplexus/internal/mediaserver"
+	audible "github.com/mstrhakr/go-audible"
 )
 
 // downloadStallTimeout is how long the download stage may go without seeing
@@ -130,53 +130,10 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 	var lastDBWrite time.Time
 	var lastLogPct int
 	downloadStart := time.Now()
-	var bytesSnapshot atomic.Int64
-	var stalled atomic.Bool
-
-	// Stall watchdog: if no new bytes arrive for downloadStallTimeout while
-	// the download is in progress, cancel the item context. The CDN's TCP
-	// keepalive can take 2h to fire, so without this a hung connection
-	// would sit in io.Copy until then.
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		var lastSeen int64
-		var lastSeenAt = time.Now()
-		for {
-			select {
-			case <-itemCtx.Done():
-				return
-			case <-ticker.C:
-				cur := bytesSnapshot.Load()
-				if cur > lastSeen {
-					lastSeen = cur
-					lastSeenAt = time.Now()
-					continue
-				}
-				// Fire whether or not any bytes arrived — a connection
-				// that hangs before the first byte (slow TLS, server
-				// silently dropping the request) is exactly the kind
-				// of stall this watchdog is meant to recover from.
-				if time.Since(lastSeenAt) >= downloadStallTimeout {
-					stalled.Store(true)
-					asinLog.Warn().
-						Int64("bytes", cur).
-						Dur("idle", time.Since(lastSeenAt).Round(time.Second)).
-						Msg("download stalled with no progress; cancelling")
-					cancelItem()
-					return
-				}
-			}
-		}
-	}()
-
 	writer := &fileDownloadWriter{
 		asin:        item.ASIN,
 		downloadDir: dm.downloadDir,
 		onProgress: func(written, total int64) {
-			bytesSnapshot.Store(written)
 			progress := 0.0
 			if total > 0 {
 				progress = float64(written) / float64(total)
@@ -230,19 +187,16 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 		},
 	}
 
-	bytesWritten, err := dm.clientForASIN(itemCtx, item.ASIN).DownloadBook(itemCtx, item.ASIN, writer)
-	// Watchdog goroutine winds down once itemCtx is done; wait so it's
-	// fully gone before we exit and cancelItem fires from the deferred
-	// cleanup (avoids a brief leak window if the worker keeps churning).
+	bytesWritten, err := dm.clientForASIN(itemCtx, item.ASIN).DownloadBookWithOptions(
+		itemCtx, item.ASIN, writer, audible.WithDownloadIdleTimeout(downloadStallTimeout))
 	cancelItem()
-	<-watchDone
 
 	if err != nil {
 		// Distinguish a watchdog-initiated stall cancel from a real network
 		// error or a parent-context cancel (queue paused / shutdown) so the
 		// user-facing message is accurate.
 		switch {
-		case stalled.Load():
+		case errors.Is(err, audible.ErrDownloadStalled):
 			err = fmt.Errorf("download stalled (no progress for %s); cancelled", downloadStallTimeout)
 		case ctx.Err() == nil && errors.Is(err, context.Canceled):
 			err = fmt.Errorf("cancelled by user")
@@ -944,7 +898,6 @@ func logBookOutcomes(asinLog *logging.Logger, backend string, bookID int64, outc
 		Msg("media-server post-organize outcomes")
 }
 
-
 func (dm *DownloadManager) startMetadataPrefetch(ctx context.Context, item *pipelineItem) {
 	if item.EnrichDone != nil {
 		return
@@ -974,4 +927,3 @@ func (dm *DownloadManager) startMetadataPrefetch(ctx context.Context, item *pipe
 		item.Enriched = enriched
 	}()
 }
-
