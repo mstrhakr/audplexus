@@ -1087,24 +1087,6 @@ func FetchEntireLibraryWithTotal(ctx context.Context, client *audible.Client, re
 	return fetchEntireLibraryWithTotal(ctx, client, responseGroups)
 }
 
-// fetchEntireLibrary pages through an account's Audible library and returns
-// every item. We drive pagination here instead of using the SDK's
-// GetAllLibrary because that helper stops the moment a page returns fewer
-// than num_results items — and Audible's /library endpoint regularly returns
-// short pages (it filters some entries server-side after paging) while more
-// pages remain. The short-page break silently truncated libraries: an account
-// with 600+ titles could come back with far fewer, and the missing titles
-// (including ones the user can still download) never entered sync.
-//
-// Stop conditions, in order:
-//   - a page returns zero items (definitive end), or
-//   - total_results is known and we've collected at least that many, or
-//   - a hard page cap as a runaway guard.
-func fetchEntireLibrary(ctx context.Context, client *audible.Client, responseGroups []string) ([]audible.Book, error) {
-	books, _, err := fetchEntireLibraryWithTotal(ctx, client, responseGroups)
-	return books, err
-}
-
 // LibraryBookID returns the canonical identifier for a library item used across
 // fetch dedupe, ownership stamping, and diagnostic comparisons. Audible may
 // return a real ASIN or a legacy ISBN-10/ISBN-13 value in the raw `asin` field,
@@ -1119,65 +1101,21 @@ func libraryBookID(item audible.Book) string {
 }
 
 func fetchEntireLibraryWithTotal(ctx context.Context, client *audible.Client, responseGroups []string) ([]audible.Book, int, error) {
-	const pageSize = 50
-	const maxPages = 2000 // 100k titles — far beyond any real library
-
-	var all []audible.Book
-	seen := make(map[string]struct{})
-	total := -1
-
-	for page := 1; page <= maxPages; page++ {
-		if err := ctx.Err(); err != nil {
-			return nil, total, err
-		}
-		lib, err := client.GetLibrary(ctx,
-			audible.WithResponseGroups(responseGroups...),
-			audible.WithPage(page),
-			audible.WithPageSize(pageSize),
-		)
-		if err != nil {
-			// Return what we have plus the error so the caller can decide;
-			// a mid-pagination failure shouldn't silently look like an end.
-			return all, total, fmt.Errorf("library page %d: %w", page, err)
-		}
-		if lib.TotalResults > 0 {
-			total = lib.TotalResults
-		}
-
-		newOnPage := 0
-		for _, item := range lib.Items {
-			id := libraryBookID(item)
-			if id == "" {
-				continue
-			}
-			if _, dup := seen[id]; dup {
-				continue
-			}
-			seen[id] = struct{}{}
+	books, total, err := client.GetAllLibraryWithTotal(ctx, audible.WithResponseGroups(responseGroups...))
+	all := make([]audible.Book, 0, len(books))
+	for _, item := range books {
+		if libraryBookID(item) != "" {
 			all = append(all, item)
-			newOnPage++
-		}
-
-		// Definitive end: the page carried no items at all. A short page (some
-		// items, but < pageSize) is NOT an end signal — keep going.
-		if len(lib.Items) == 0 {
-			break
-		}
-		// Known total reached. Guard against a server that keeps returning the
-		// last page: also stop if a full page produced no new ASINs.
-		if total >= 0 && len(all) >= total {
-			break
-		}
-		if newOnPage == 0 {
-			break
 		}
 	}
-
-	if total >= 0 && len(all) < total {
+	if total > 0 && len(all) < total {
 		syncLog.Warn().Int("collected", len(all)).Int("total_results", total).
 			Msg("audible library fetch ended below reported total_results")
 	}
-	return all, total, nil
+	if total == 0 {
+		total = -1
+	}
+	return all, total, err
 }
 
 func suspiciousZeroLibrary(currentTotal int, previous *database.SyncHistory) error {
@@ -1229,6 +1167,8 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 	perOwned := make(map[string]int, len(targets))   // everything the account's library reported, incl. shared
 	perScanned := make(map[string]int, len(targets)) // processed so far
 	perAdded := make(map[string]int, len(targets))   // new books per account
+	var fetchErr error
+	var incompleteAccounts []string
 	accountSub := func(accountID, status string) {
 		if !multiAccount {
 			return
@@ -1271,16 +1211,17 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		if multiAccount {
 			subPhase(t.ID, t.Name, "running", "Fetching library…", 0, 0)
 		}
-		accBooks, err := fetchEntireLibrary(ctx, t.Client, libraryGroups)
+		accBooks, reportedTotal, err := fetchEntireLibraryWithTotal(ctx, t.Client, libraryGroups)
 		if err != nil {
 			syncLog.Error().Err(err).Str("account_id", t.ID).Msg("failed to fetch audible library for account")
 			if multiAccount {
 				subPhase(t.ID, t.Name, "failed", errs.CleanForDisplay(err.Error()), 0, 0)
 			}
-			// One account failing shouldn't abort the whole merge — skip it and
-			// keep syncing the others. If ALL fail, entries stays empty and we
-			// return an error below.
+			fetchErr = errors.Join(fetchErr, fmt.Errorf("account %s: %w", t.ID, err))
 			continue
+		}
+		if reportedTotal > len(accBooks) {
+			incompleteAccounts = append(incompleteAccounts, t.ID)
 		}
 		unique, shared := 0, 0
 		for _, item := range accBooks {
@@ -1300,6 +1241,33 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		syncLog.Info().Str("account_id", t.ID).Int("books", len(accBooks)).
 			Int("unique_to_merge", unique).Int("already_seen", shared).
 			Msg("fetched account library")
+	}
+	if fetchErr != nil {
+		return 0, fmt.Errorf("audible library fetch incomplete; existing books preserved: %w", fetchErr)
+	}
+	for _, accountID := range incompleteAccounts {
+		if accountID == "" {
+			continue
+		}
+		asins, err := s.db.ListASINsForAccount(ctx, accountID)
+		if err != nil {
+			return 0, fmt.Errorf("preserve ownership for incomplete account %s: %w", accountID, err)
+		}
+		for _, asin := range asins {
+			if _, found := seenASIN[asin]; !found {
+				continue
+			}
+			alreadyOwned := false
+			for _, owner := range owners[asin] {
+				if owner == accountID {
+					alreadyOwned = true
+					break
+				}
+			}
+			if !alreadyOwned {
+				owners[asin] = append(owners[asin], accountID)
+			}
+		}
 	}
 	if len(entries) == 0 {
 		last, _ := s.db.GetLastSync(ctx)
@@ -1518,20 +1486,24 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 
 	// Remove stale books that are no longer in Audible library or no longer downloadable.
 	removed := 0
-	allBooks, _, err := s.db.ListBooks(ctx, database.BookFilter{Limit: 100000})
-	if err == nil {
-		for _, dbBook := range allBooks {
-			if _, keep := keepASIN[dbBook.ASIN]; !keep {
-				if err := s.db.DeleteBook(ctx, dbBook.ID); err != nil {
-					syncLog.Warn().Err(err).Str("asin", dbBook.ASIN).Msg("failed deleting stale book")
-					continue
-				}
-				removed++
-			}
-		}
-		syncLog.Info().Int("removed_books", removed).Msg("audible library sync pruned stale entries")
+	if len(incompleteAccounts) > 0 {
+		syncLog.Warn().Int("accounts", len(incompleteAccounts)).Msg("skipping stale book pruning because Audible returned fewer books than reported")
 	} else {
-		syncLog.Warn().Err(err).Msg("audible library sync failed to list books for stale pruning")
+		allBooks, _, err := s.db.ListBooks(ctx, database.BookFilter{Limit: 100000})
+		if err == nil {
+			for _, dbBook := range allBooks {
+				if _, keep := keepASIN[dbBook.ASIN]; !keep {
+					if err := s.db.DeleteBook(ctx, dbBook.ID); err != nil {
+						syncLog.Warn().Err(err).Str("asin", dbBook.ASIN).Msg("failed deleting stale book")
+						continue
+					}
+					removed++
+				}
+			}
+			syncLog.Info().Int("removed_books", removed).Msg("audible library sync pruned stale entries")
+		} else {
+			syncLog.Warn().Err(err).Msg("audible library sync failed to list books for stale pruning")
+		}
 	}
 
 	// Adjust progress/book counts to reflect kept items only.
@@ -1594,30 +1566,15 @@ func ucfirst(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// audibleDateLayouts is the priority-ordered list of layouts we accept
-// when parsing Audible-supplied timestamps. RFC3339 nano covers the
-// "2026-05-19T07:29:29.505Z" purchase_date shape; RFC3339 covers the
-// no-fractional variant; the date-only layout covers release_date.
-var audibleDateLayouts = []string{
-	time.RFC3339Nano,
-	time.RFC3339,
-	"2006-01-02",
-}
-
 // parseAudibleDate tolerates the multiple shapes Audible returns for
 // purchase_date / release_date. Returns the zero time when the input is
 // empty or in none of the known formats.
 func parseAudibleDate(raw string) time.Time {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	parsed, err := audible.ParseDate(raw)
+	if err != nil {
 		return time.Time{}
 	}
-	for _, layout := range audibleDateLayouts {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
+	return parsed
 }
 
 func isNotDownloadableReason(reason string) bool {

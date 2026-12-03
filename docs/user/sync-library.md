@@ -37,6 +37,11 @@ Use when:
 
 You may also see per-destination progress when more than one destination is configured.
 
+If an Audible account fetch fails, the Audible sync fails without changing
+the existing book inventory or account ownership. If Audible reports more
+titles than it returns, Audplexus updates the returned titles but preserves
+missing books and ownership until a complete sync.
+
 ![Dashboard sync phase panel](./screenshots/sync-monitor-phase-panel-result.png)
 ![Dashboard sync destination subphase](./screenshots/sync-monitor-destination-progress-result.png)
 
