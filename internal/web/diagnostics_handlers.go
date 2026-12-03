@@ -1780,7 +1780,7 @@ func (s *Server) handleDiagnosticsASINProbe(c *gin.Context) {
 				if c.Query("check_license") == "true" {
 					p.EntitlementChecked = true
 					if ok, cdErr := acct.Client.CanDownload(probeCtx, *item); cdErr != nil {
-						p.EntitleError = errs.CleanEntitlementReason(cdErr.Error())
+						p.EntitleError = errs.CleanEntitlementError(cdErr)
 					} else {
 						p.Entitled = ok
 					}

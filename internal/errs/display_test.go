@@ -1,9 +1,25 @@
 package errs
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	audible "github.com/mstrhakr/go-audible"
 )
+
+func TestCleanEntitlementErrorUsesStructuredReasons(t *testing.T) {
+	err := fmt.Errorf("license request: %w", &audible.LicenseDeniedError{
+		Reasons: []audible.LicenseDenialReason{
+			{RejectionReason: "RequesterEligibility", ValidationType: "Membership"},
+			{RejectionReason: "CustomerThrottled"},
+		},
+	})
+	want := "Audible refused the download license (CustomerThrottled). Purchased books can be affected; reconnecting the account may help."
+	if got := CleanEntitlementError(err); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
 
 func TestCleanEntitlementReason(t *testing.T) {
 	const throttled = "Audible refused the download license (CustomerThrottled). Purchased books can be affected; reconnecting the account may help."

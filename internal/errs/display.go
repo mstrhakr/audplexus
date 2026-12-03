@@ -6,8 +6,11 @@
 package errs
 
 import (
+	"errors"
 	"regexp"
 	"strings"
+
+	audible "github.com/mstrhakr/go-audible"
 )
 
 // errTagRe matches an HTML tag for stripping. The bodies our backends
@@ -87,6 +90,7 @@ func CleanEntitlementReason(raw string) string {
 	if s == "" {
 		return "Audible entitlement denied"
 	}
+
 	lower := strings.ToLower(s)
 	switch {
 	case strings.Contains(lower, "customerthrottled"),
@@ -110,4 +114,27 @@ func CleanEntitlementReason(raw string) string {
 		s = strings.TrimSpace(s[:maxLen]) + "…"
 	}
 	return s
+}
+
+// CleanEntitlementError uses structured Audible denial codes when available,
+// retaining the text-based fallback for other and historical errors.
+func CleanEntitlementError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var denied *audible.LicenseDeniedError
+	if errors.As(err, &denied) {
+		lower := strings.ToLower(err.Error())
+		switch {
+		case denied.HasReason("CustomerThrottled", ""), strings.Contains(lower, "customerthrottled"), strings.Contains(lower, "being throttled"):
+			return "Audible refused the download license (CustomerThrottled). Purchased books can be affected; reconnecting the account may help."
+		case denied.HasReason("RequesterEligibility", "Membership"):
+			return "No longer included with your Audible plan"
+		case denied.HasReason("RequesterEligibility", "Ownership"):
+			return "Audible reports no ownership of this title"
+		case denied.HasReason("ContentEligibility", "AYCL"):
+			return "No longer included with Audible Plus"
+		}
+	}
+	return CleanEntitlementReason(err.Error())
 }
