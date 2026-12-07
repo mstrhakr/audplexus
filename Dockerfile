@@ -27,7 +27,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w -X github.com/mstrhakr/audplexus/internal/web.buildDeploymentMode=docker -X github.com/mstrhakr/audplexus/internal/web.buildReleaseVersion=${BUILD_RELEASE_VERSION} -X github.com/mstrhakr/audplexus/internal/web.buildCommitRef=${BUILD_COMMIT_REF} -X github.com/mstrhakr/audplexus/internal/web.buildTimestamp=${BUILD_TIMESTAMP} -X github.com/mstrhakr/audplexus/internal/web.buildChannel=${BUILD_CHANNEL}" -o /audplexus ./cmd/server
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ffmpeg ca-certificates tzdata su-exec
 
