@@ -154,6 +154,10 @@ func (p *PlexBackend) OnBookOrganized(ctx context.Context, book OrganizedBook) [
 	}
 	outcomes = append(outcomes, Succeeded(OpItemMatch, "matched plex album by title", albumKey, time.Since(matchStart)))
 
+	if !managesSeries(p.destination) {
+		return append(outcomes, SeriesLeftToUser(OpSeriesGrouping))
+	}
+
 	// Series grouping (Plex collection).
 	groupStart := time.Now()
 	if err := p.ensureBookInCollectionWithKey(matchCtx, plexURL, plexToken, sectionID, book.Series, albumKey); err != nil {
@@ -226,6 +230,11 @@ func (p *PlexBackend) ReconcileLibrary(ctx context.Context, progressFn func(curr
 		}
 	}
 	msLog.Info().Int("matched", matched).Int("plex_albums", len(albums)).Int("local_books", len(books)).Msg("plex album matching complete")
+
+	if !managesSeries(p.destination) {
+		msLog.Info().Msg("plex: series collections are left to the user on this destination; skipping")
+		return nil
+	}
 
 	books, _, err = p.db.ListBooks(ctx, database.BookFilter{Status: &completeStatus, Limit: 100000})
 	if err != nil {

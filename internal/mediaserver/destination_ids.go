@@ -8,6 +8,13 @@ import (
 	"github.com/mstrhakr/audplexus/internal/database"
 )
 
+// managesSeries reports whether the backend should create series
+// collections and write series/franchise tags. A backend with no bound
+// destination row (the legacy single-server path) keeps the old behaviour.
+func managesSeries(d *database.LibraryDestination) bool {
+	return d == nil || d.ManageSeries
+}
+
 func loadBookDestinationItemIDs(ctx context.Context, db database.Database, destinationID string) (map[int64]string, error) {
 	rows, err := db.ListBookDestinationsBy(ctx, destinationID, nil)
 	if err != nil {

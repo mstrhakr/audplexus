@@ -206,6 +206,10 @@ func (e *EmbyBackend) OnBookOrganized(ctx context.Context, book OrganizedBook) [
 	}
 	outcomes = append(outcomes, Succeeded(OpItemMatch, "matched emby item by title", itemID, time.Since(matchStart)))
 
+	if !managesSeries(e.destination) {
+		return append(outcomes, SeriesLeftToUser(OpSeriesGrouping), SeriesLeftToUser(OpFranchiseTag))
+	}
+
 	// 3. Series grouping (BoxSet collection).
 	groupStart := time.Now()
 	collectionID, err := e.findOrCreateCollection(matchCtx, baseURL, apiKey, book.Series, itemID)
@@ -309,6 +313,12 @@ func (e *EmbyBackend) ReconcileLibrary(ctx context.Context, progressFn func(curr
 		return fmt.Errorf("reload books for collection reconciliation: %w", err)
 	}
 
+	if !managesSeries(e.destination) {
+		msLog.Info().Msg("emby: series collections and tags are left to the user on this destination; skipping")
+		e.reconcileAuthorImages(ctx, baseURL, apiKey, libraryID, books)
+		return nil
+	}
+
 	destinationItemIDs := map[int64]string{}
 	if e.destination != nil {
 		destinationItemIDs, err = loadBookDestinationItemIDs(ctx, e.db, e.destination.ID)
@@ -410,21 +420,25 @@ func (e *EmbyBackend) ReconcileLibrary(ctx context.Context, progressFn func(curr
 		Int("collection_images_set", collectionImagesSet).
 		Msg("emby: series collection reconciliation complete")
 
-	// Author images: walk the unique authors in the local library, ask
-	// Audnexus for each one's image, and upload to the matching Emby
-	// MusicArtist. Skipped silently when the audnexus client is nil or no
-	// matching Emby artist exists.
-	if e.audnexus != nil {
-		artistsByName, err := e.listAlbumArtists(ctx, baseURL, apiKey, libraryID)
-		if err != nil {
-			msLog.Debug().Err(err).Msg("emby: failed to list album artists; skipping author image upload")
-		} else {
-			authorImagesSet := e.uploadAuthorImages(ctx, baseURL, apiKey, books, artistsByName)
-			msLog.Info().Int("author_images_set", authorImagesSet).Msg("emby: author image enrichment complete")
-		}
-	}
-
+	e.reconcileAuthorImages(ctx, baseURL, apiKey, libraryID, books)
 	return nil
+}
+
+// reconcileAuthorImages walks the unique authors in the local library, asks
+// Audnexus for each one's image, and uploads it to the matching Emby
+// MusicArtist. Skipped silently when the audnexus client is nil or no
+// matching Emby artist exists.
+func (e *EmbyBackend) reconcileAuthorImages(ctx context.Context, baseURL, apiKey, libraryID string, books []database.Book) {
+	if e.audnexus == nil {
+		return
+	}
+	artistsByName, err := e.listAlbumArtists(ctx, baseURL, apiKey, libraryID)
+	if err != nil {
+		msLog.Debug().Err(err).Msg("emby: failed to list album artists; skipping author image upload")
+		return
+	}
+	authorImagesSet := e.uploadAuthorImages(ctx, baseURL, apiKey, books, artistsByName)
+	msLog.Info().Int("author_images_set", authorImagesSet).Msg("emby: author image enrichment complete")
 }
 
 // uploadAuthorImages walks the unique authors across the given books, looks
