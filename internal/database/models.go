@@ -164,8 +164,11 @@ type LibraryDestination struct {
 	DisplayName string                 `json:"display_name"`
 	Type        LibraryDestinationType `json:"type"`
 	Enabled     bool                   `json:"enabled"`
-	CreatedAt   time.Time              `json:"created_at"`
-	UpdatedAt   time.Time              `json:"updated_at"`
+	// ManageSeries lets Audplexus create series collections and write
+	// series/franchise tags on this destination. Off leaves both to the user.
+	ManageSeries bool      `json:"manage_series"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 
 	// Per-type config. NULL/empty for non-matching types.
 	URL             string `json:"url,omitempty"`

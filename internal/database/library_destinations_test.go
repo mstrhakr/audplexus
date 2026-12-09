@@ -308,3 +308,45 @@ func TestCascadeDeleteFromBookRemovesDestinationRows(t *testing.T) {
 		t.Errorf("FK cascade delete did not fire — book_library_destinations row survives: %+v", got)
 	}
 }
+
+// Migration 012: rows that predate the column read back as ManageSeries=true,
+// and the flag round-trips through create and update.
+func TestLibraryDestinationManageSeries(t *testing.T) {
+	db := newTestSQLite(t)
+	ctx := context.Background()
+
+	// A row written without the column, as on an upgraded install.
+	legacyID := uuid.NewString()
+	if _, err := db.db.ExecContext(ctx, `
+		INSERT INTO library_destinations (id, display_name, type, enabled, created_at, updated_at, url, api_key, library_id)
+		VALUES (?, 'Emby', 'emby', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'http://emby', 'k', 'lib')
+	`, legacyID); err != nil {
+		t.Fatalf("raw insert: %v", err)
+	}
+	got, err := db.GetLibraryDestination(ctx, legacyID)
+	if err != nil || got == nil {
+		t.Fatalf("GetLibraryDestination: %v", err)
+	}
+	if !got.ManageSeries {
+		t.Fatal("existing row should default to ManageSeries=true")
+	}
+
+	got.ManageSeries = false
+	if err := db.UpdateLibraryDestination(ctx, got); err != nil {
+		t.Fatalf("UpdateLibraryDestination: %v", err)
+	}
+	if got, _ = db.GetLibraryDestination(ctx, legacyID); got.ManageSeries {
+		t.Fatal("ManageSeries=false did not persist on update")
+	}
+
+	d := &LibraryDestination{
+		ID: uuid.NewString(), DisplayName: "Jellyfin", Type: LibraryDestinationTypeJellyfin,
+		Enabled: true, ManageSeries: false, URL: "http://jf", APIKey: "k", LibraryID: "lib",
+	}
+	if err := db.CreateLibraryDestination(ctx, d); err != nil {
+		t.Fatalf("CreateLibraryDestination: %v", err)
+	}
+	if got, _ = db.GetLibraryDestination(ctx, d.ID); got.ManageSeries {
+		t.Fatal("ManageSeries=false did not persist on create")
+	}
+}

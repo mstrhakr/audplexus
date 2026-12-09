@@ -105,9 +105,10 @@ func hasEmbyLegacyConfig(ctx context.Context, db database.Database) bool {
 
 func buildSynthesizedDestination(ctx context.Context, db database.Database, t database.LibraryDestinationType) (*database.LibraryDestination, error) {
 	d := &database.LibraryDestination{
-		ID:      uuid.NewString(),
-		Type:    t,
-		Enabled: true,
+		ID:           uuid.NewString(),
+		Type:         t,
+		Enabled:      true,
+		ManageSeries: true,
 	}
 
 	switch t {

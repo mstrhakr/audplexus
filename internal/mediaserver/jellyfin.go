@@ -151,6 +151,10 @@ func (j *JellyfinBackend) OnBookOrganized(ctx context.Context, book OrganizedBoo
 	}
 	outcomes = append(outcomes, Succeeded(OpItemMatch, "matched jellyfin AudioBook by title", itemID, time.Since(matchStart)))
 
+	if !managesSeries(j.destination) {
+		return append(outcomes, SeriesLeftToUser(OpSeriesGrouping), SeriesLeftToUser(OpFranchiseTag))
+	}
+
 	// 3. Series grouping (BoxSet — same endpoints as Emby).
 	groupStart := time.Now()
 	collectionID, err := j.findOrCreateCollection(matchCtx, baseURL, apiKey, book.Series, itemID)

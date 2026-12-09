@@ -25,12 +25,12 @@ func (s *SQLiteDB) CreateLibraryDestination(ctx context.Context, d *LibraryDesti
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO library_destinations (
-			id, display_name, type, enabled, created_at, updated_at,
+			id, display_name, type, enabled, manage_series, created_at, updated_at,
 			url, api_key, plex_token, plex_section_id, library_id,
 			audiobook_path, destination_path
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		d.ID, d.DisplayName, string(d.Type), boolToInt(d.Enabled),
+		d.ID, d.DisplayName, string(d.Type), boolToInt(d.Enabled), boolToInt(d.ManageSeries),
 		d.CreatedAt.Format(time.RFC3339Nano), d.UpdatedAt.Format(time.RFC3339Nano),
 		nullableStr(d.URL), nullableStr(d.APIKey), nullableStr(d.PlexToken),
 		nullableStr(d.PlexSectionID), nullableStr(d.LibraryID),
@@ -84,13 +84,13 @@ func (s *SQLiteDB) UpdateLibraryDestination(ctx context.Context, d *LibraryDesti
 	d.UpdatedAt = time.Now().UTC()
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE library_destinations SET
-			display_name = ?, type = ?, enabled = ?, updated_at = ?,
+			display_name = ?, type = ?, enabled = ?, manage_series = ?, updated_at = ?,
 			url = ?, api_key = ?, plex_token = ?, plex_section_id = ?, library_id = ?,
 			audiobook_path = ?, destination_path = ?,
 			last_health_check_at = ?, last_health_check_ok = ?, last_health_check_err = ?
 		WHERE id = ?
 	`,
-		d.DisplayName, string(d.Type), boolToInt(d.Enabled), d.UpdatedAt.Format(time.RFC3339Nano),
+		d.DisplayName, string(d.Type), boolToInt(d.Enabled), boolToInt(d.ManageSeries), d.UpdatedAt.Format(time.RFC3339Nano),
 		nullableStr(d.URL), nullableStr(d.APIKey), nullableStr(d.PlexToken),
 		nullableStr(d.PlexSectionID), nullableStr(d.LibraryID),
 		nullableStr(d.AudiobookPath), nullableStr(d.DestinationPath),
@@ -211,7 +211,7 @@ func (s *SQLiteDB) ListBookDestinationsBy(ctx context.Context, destinationID str
 // --- shared scanners + helpers (sqlite-specific time format) ---
 
 const libraryDestinationSelect = `
-	SELECT id, display_name, type, enabled, created_at, updated_at,
+	SELECT id, display_name, type, enabled, manage_series, created_at, updated_at,
 	       url, api_key, plex_token, plex_section_id, library_id,
 	       audiobook_path, destination_path,
 	       last_health_check_at, last_health_check_ok, last_health_check_err
@@ -229,7 +229,7 @@ func scanLibraryDestination(scan func(...any) error) (*LibraryDestination, error
 	var d LibraryDestination
 	var (
 		typ                                                     string
-		enabled                                                 int
+		enabled, manageSeries                                   int
 		createdAt, updatedAt                                    string
 		url, apiKey, plexToken                                  sql.NullString
 		plexSectionID, libraryID                                sql.NullString
@@ -239,7 +239,7 @@ func scanLibraryDestination(scan func(...any) error) (*LibraryDestination, error
 		lastHealthCheckErr                                      sql.NullString
 	)
 	err := scan(
-		&d.ID, &d.DisplayName, &typ, &enabled, &createdAt, &updatedAt,
+		&d.ID, &d.DisplayName, &typ, &enabled, &manageSeries, &createdAt, &updatedAt,
 		&url, &apiKey, &plexToken, &plexSectionID, &libraryID,
 		&audiobookPath, &destinationPath,
 		&lastHealthCheckAt, &lastHealthCheckOK, &lastHealthCheckErr,
@@ -249,6 +249,7 @@ func scanLibraryDestination(scan func(...any) error) (*LibraryDestination, error
 	}
 	d.Type = LibraryDestinationType(typ)
 	d.Enabled = enabled != 0
+	d.ManageSeries = manageSeries != 0
 	d.CreatedAt = parseTimeRFC3339(createdAt)
 	d.UpdatedAt = parseTimeRFC3339(updatedAt)
 	d.URL = url.String

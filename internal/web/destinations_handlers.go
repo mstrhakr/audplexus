@@ -1138,6 +1138,9 @@ func (s *Server) handleDestinationUpdate(c *gin.Context) {
 	updated.ID = existing.ID
 	updated.Type = existing.Type
 	updated.Enabled = existing.Enabled
+	if !manageSeriesSent(c) {
+		updated.ManageSeries = existing.ManageSeries
+	}
 	updated.CreatedAt = existing.CreatedAt
 	updated.LastHealthCheckAt = existing.LastHealthCheckAt
 	updated.LastHealthCheckOK = existing.LastHealthCheckOK
@@ -1304,6 +1307,12 @@ func (s *Server) destinationFromForm(c *gin.Context, existingType string) (*data
 		URL:             normalizeURL(c.PostForm("url")),
 		AudiobookPath:   strings.TrimSpace(c.PostForm("audiobook_path")),
 		DestinationPath: strings.TrimSpace(c.PostForm("destination_path")),
+		// An unchecked checkbox is simply absent from the POST, so the
+		// hidden manage_series_sent marker tells "unchecked" apart from
+		// "this form has no such field" (ABS, or an older client). Without
+		// the marker a new row gets the default (on); handleDestinationUpdate
+		// keeps the saved value.
+		ManageSeries: c.PostForm("manage_series") != "" || !manageSeriesSent(c),
 	}
 	if d.URL == "" {
 		return nil, errors.New("URL is required")
@@ -1336,6 +1345,13 @@ func (s *Server) destinationFromForm(c *gin.Context, existingType string) (*data
 		}
 	}
 	return d, nil
+}
+
+// manageSeriesSent reports whether the submitted form carried the
+// manage_series checkbox at all.
+func manageSeriesSent(c *gin.Context) bool {
+	_, ok := c.GetPostForm("manage_series_sent")
+	return ok
 }
 
 func validDestinationType(t string) bool {

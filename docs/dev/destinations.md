@@ -42,6 +42,7 @@ One row per configured destination. Multiple rows of the same `type` are allowed
 | `display_name` | Free-form, shown on cards (e.g. "Living Room Plex"). |
 | `type` | `plex` \| `emby` \| `jellyfin` \| `abs` |
 | `enabled` | Soft toggle. Disabled rows are skipped by fan-out and reconcile. |
+| `manage_series` | Default on. When off, Plex/Emby/Jellyfin skip series collections, franchise/series tags and BoxSet covers for this destination; scans, item matching and author images still run. ABS ignores it (it only fills a missing series from the book's own metadata). Added in migration `012`. |
 | `url`, `api_key`, `plex_token`, `plex_section_id`, `library_id` | Per-type config columns (some unused per type). CHECK constraint enforces the required subset. |
 | `audiobook_path`, `destination_path` | Per-destination path translation source/target. Optional &mdash; falls back to global `libraryDir` + cached server-side path when unset. |
 | `last_health_check_at` / `last_health_check_ok` / `last_health_check_err` | Populated by Test Connection button + every successful or failed scan/reconcile. |

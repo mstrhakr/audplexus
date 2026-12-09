@@ -943,6 +943,7 @@ type destinationSummaryView struct {
 	// wearing an Audiobookshelf logo.
 	ViaHearthShelf  bool
 	Enabled         bool
+	ManageSeries    bool
 	Configured      bool
 	HasCredential   bool // API key for Emby/Jellyfin/ABS, token for Plex
 	URL             string
@@ -1032,6 +1033,7 @@ func (s *Server) buildDestinationSummary(ctx context.Context, row *database.Libr
 		ViaHearthShelf:  viaHS,
 		AddressNote:     viaHSDetail,
 		Enabled:         row.Enabled,
+		ManageSeries:    row.ManageSeries,
 		Configured:      destinationConfigured(row),
 		HasCredential:   hasCred,
 		URL:             row.URL,

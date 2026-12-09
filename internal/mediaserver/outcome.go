@@ -223,6 +223,12 @@ func Succeeded(op, detail, serverItemID string, dur time.Duration) Outcome {
 	}
 }
 
+// SeriesLeftToUser returns the Outcome a backend reports for a series
+// operation it skipped because the destination's ManageSeries setting is off.
+func SeriesLeftToUser(op string) Outcome {
+	return SkippedExisting(op, "series collections and tags are left to the user on this destination")
+}
+
 // SkippedExisting returns a SkippedExisting Outcome (no-op because the
 // destination was already in the desired state).
 func SkippedExisting(op, detail string) Outcome {
