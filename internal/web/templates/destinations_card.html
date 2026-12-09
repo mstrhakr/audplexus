@@ -71,6 +71,9 @@
         <dt>API key</dt><dd>{{if .HasCredential}}<span class="badge badge-success">Set</span>{{else}}<span class="badge badge-warning">Missing</span>{{end}}</dd>
         <dt>Library ID</dt><dd class="cell-mono">{{if .LibraryID}}{{.LibraryID}}{{else}}<span class="muted">—</span>{{end}}</dd>
         {{end}}
+        {{if ne .Type "abs"}}
+        <dt>Series collections &amp; tags</dt><dd>{{if .ManageSeries}}Managed by Audplexus{{else}}<span class="muted">Left to you</span>{{end}}</dd>
+        {{end}}
         {{if or .AudiobookPath .DestinationPath}}
         <dt>Path translation</dt>
         <dd class="cell-mono dest-path-translation">

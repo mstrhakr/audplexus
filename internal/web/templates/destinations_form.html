@@ -478,6 +478,22 @@
     </section>
     {{end}}
 
+    {{if ne $dt "abs"}}
+    <section class="dest-form-section">
+        <label class="form-row inline">
+            <span class="row-label">
+                Manage series collections &amp; tags
+                <div class="hint" id="manage_series_help">{{if eq $dt "plex"}}Create a collection for each series and add books to it.{{else}}Create a collection for each series, add books to it, and set each book's tags to its series and franchise.{{end}} Turn this off if you curate series in {{.DestTypeLabel}} yourself; Audplexus will still trigger scans and match items.</div>
+            </span>
+            <span class="toggle">
+                <input type="checkbox" id="manage_series" name="manage_series" value="true" aria-describedby="manage_series_help" {{if or (not $isEdit) .Dest.ManageSeries}}checked{{end}}>
+                <span class="toggle-slider"></span>
+            </span>
+            <input type="hidden" name="manage_series_sent" value="1">
+        </label>
+    </section>
+    {{end}}
+
     {{/* ── Section 3: Path translation (advanced) ───────────────── */}}
     <section class="dest-form-section">
         <details class="dest-form-disclosure">
