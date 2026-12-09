@@ -24,12 +24,12 @@ func (p *PostgresDB) CreateLibraryDestination(ctx context.Context, d *LibraryDes
 
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO library_destinations (
-			id, display_name, type, enabled, created_at, updated_at,
+			id, display_name, type, enabled, manage_series, created_at, updated_at,
 			url, api_key, plex_token, plex_section_id, library_id,
 			audiobook_path, destination_path
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`,
-		d.ID, d.DisplayName, string(d.Type), d.Enabled,
+		d.ID, d.DisplayName, string(d.Type), d.Enabled, d.ManageSeries,
 		d.CreatedAt, d.UpdatedAt,
 		nullableStr(d.URL), nullableStr(d.APIKey), nullableStr(d.PlexToken),
 		nullableStr(d.PlexSectionID), nullableStr(d.LibraryID),
@@ -83,13 +83,13 @@ func (p *PostgresDB) UpdateLibraryDestination(ctx context.Context, d *LibraryDes
 	d.UpdatedAt = time.Now().UTC()
 	res, err := p.db.ExecContext(ctx, `
 		UPDATE library_destinations SET
-			display_name = $1, type = $2, enabled = $3, updated_at = $4,
-			url = $5, api_key = $6, plex_token = $7, plex_section_id = $8, library_id = $9,
-			audiobook_path = $10, destination_path = $11,
-			last_health_check_at = $12, last_health_check_ok = $13, last_health_check_err = $14
-		WHERE id = $15
+			display_name = $1, type = $2, enabled = $3, manage_series = $4, updated_at = $5,
+			url = $6, api_key = $7, plex_token = $8, plex_section_id = $9, library_id = $10,
+			audiobook_path = $11, destination_path = $12,
+			last_health_check_at = $13, last_health_check_ok = $14, last_health_check_err = $15
+		WHERE id = $16
 	`,
-		d.DisplayName, string(d.Type), d.Enabled, d.UpdatedAt,
+		d.DisplayName, string(d.Type), d.Enabled, d.ManageSeries, d.UpdatedAt,
 		nullableStr(d.URL), nullableStr(d.APIKey), nullableStr(d.PlexToken),
 		nullableStr(d.PlexSectionID), nullableStr(d.LibraryID),
 		nullableStr(d.AudiobookPath), nullableStr(d.DestinationPath),
@@ -212,7 +212,7 @@ func (p *PostgresDB) ListBookDestinationsBy(ctx context.Context, destinationID s
 }
 
 const libraryDestinationSelectPG = `
-	SELECT id, display_name, type, enabled, created_at, updated_at,
+	SELECT id, display_name, type, enabled, manage_series, created_at, updated_at,
 	       url, api_key, plex_token, plex_section_id, library_id,
 	       audiobook_path, destination_path,
 	       last_health_check_at, last_health_check_ok, last_health_check_err
@@ -238,7 +238,7 @@ func scanLibraryDestinationPG(scan func(...any) error) (*LibraryDestination, err
 		lastHealthCheckErr                        sql.NullString
 	)
 	err := scan(
-		&d.ID, &d.DisplayName, &typ, &d.Enabled, &d.CreatedAt, &d.UpdatedAt,
+		&d.ID, &d.DisplayName, &typ, &d.Enabled, &d.ManageSeries, &d.CreatedAt, &d.UpdatedAt,
 		&url, &apiKey, &plexToken, &plexSectionID, &libraryID,
 		&audiobookPath, &destinationPath,
 		&lastHealthCheckAt, &lastHealthCheckOK, &lastHealthCheckErr,

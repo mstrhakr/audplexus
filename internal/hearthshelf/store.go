@@ -199,9 +199,11 @@ func EnsureDestination(
 		DisplayName: destinationName(conn),
 		Type:        database.LibraryDestinationTypeABS,
 		Enabled:     libraryID != "",
-		URL:         conn.BaseURL,
-		APIKey:      accessToken,
-		LibraryID:   libraryID,
+		// Matches the column default. The ABS backend does not read it.
+		ManageSeries: true,
+		URL:          conn.BaseURL,
+		APIKey:       accessToken,
+		LibraryID:    libraryID,
 	}
 	if err := db.CreateLibraryDestination(ctx, d); err != nil {
 		return err
