@@ -27,6 +27,7 @@ type Database interface {
 	DeleteBook(ctx context.Context, id int64) error
 
 	// Download Queue
+	// EnqueueDownload atomically marks the book queued when inserting a pending job.
 	EnqueueDownload(ctx context.Context, item *DownloadQueue) error
 	EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error)
 	PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error)
@@ -125,7 +126,7 @@ type Database interface {
 
 // BookFilter defines parameters for listing books.
 type BookFilter struct {
-	Status *BookStatus
+	Status              *BookStatus
 	ExcludeAutoDownload *bool
 	// ExcludeStatuses filters out rows whose status matches any listed value.
 	// Used by derived UI buckets such as "available" = all minus unavailable.

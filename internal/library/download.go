@@ -1295,9 +1295,6 @@ func (dm *DownloadManager) queueBook(ctx context.Context, bookID int64, asin str
 		}
 		return false, fmt.Errorf("queue download: %w", err)
 	}
-	if err := dm.db.UpdateBookStatus(ctx, bookID, database.BookStatusQueued); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 

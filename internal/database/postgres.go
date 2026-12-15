@@ -206,25 +206,11 @@ func (p *PostgresDB) DeleteBook(ctx context.Context, id int64) error {
 // --- Download Queue ---
 
 func (p *PostgresDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) error {
-	now := time.Now()
-	item.CreatedAt = now
-	item.UpdatedAt = now
-	if strings.TrimSpace(string(item.Status)) == "" {
-		item.Status = DownloadStatusPending
+	queued, err := p.autoDownloadStore().enqueue(ctx, item, false)
+	if err == nil && !queued {
+		return ErrDownloadAlreadyQueued
 	}
-	err := p.db.QueryRowContext(ctx,
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
-		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
-		 RETURNING id`,
-		item.BookID, item.ASIN, item.Priority, item.Status, item.CreatedAt, item.UpdatedAt).Scan(&item.ID)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return ErrDownloadAlreadyQueued
-		}
-		return fmt.Errorf("enqueue download: %w", err)
-	}
-	return nil
+	return err
 }
 
 func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {

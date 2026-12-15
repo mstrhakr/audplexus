@@ -272,3 +272,72 @@ func testExclusionEnqueueRace(t *testing.T, db Database) {
 func TestSQLiteExclusionEnqueueRace(t *testing.T) {
 	testExclusionEnqueueRace(t, newTestSQLite(t))
 }
+
+func testExclusionManualEnqueueRace(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 12; i++ {
+		book := &Book{ASIN: fmt.Sprintf("EXCLUSION_MANUAL_%02d", i), Title: "Manual enqueue", Status: BookStatusNew}
+		if err := db.UpsertBook(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "manual-hold", time.Now().Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		var queueErr, finishErr error
+		var removed int
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			queueErr = db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			removed, finishErr = db.FinishDownloadExclusion(ctx, "manual-hold", true, true)
+		}()
+		close(start)
+		wg.Wait()
+		if queueErr != nil || finishErr != nil {
+			t.Fatalf("enqueue error %v, finish error %v", queueErr, finishErr)
+		}
+		got, err := db.GetBook(ctx, book.ID)
+		if err != nil || !got.ExcludeAutoDownload {
+			t.Fatalf("book = %+v, %v", got, err)
+		}
+		wantStatus := BookStatusQueued
+		if removed == 1 {
+			wantStatus = BookStatusNew
+		}
+		if got.Status != wantStatus {
+			t.Fatalf("removed=%d, book status=%s, want %s", removed, got.Status, wantStatus)
+		}
+		if err := db.DeleteBook(ctx, book.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSQLiteExclusionManualEnqueueRace(t *testing.T) {
+	testExclusionManualEnqueueRace(t, newTestSQLite(t))
+}
+
+func TestManualEnqueueRollsBackWhenBookStatusUpdateFails(t *testing.T) {
+	db := newTestSQLite(t)
+	ctx := context.Background()
+	book := createQueueTestBook(t, db, "ENQUEUE_ROLLBACK")
+	if _, err := db.db.ExecContext(ctx, `CREATE TRIGGER reject_queued BEFORE UPDATE OF status ON books
+		WHEN NEW.status = 'queued' BEGIN SELECT RAISE(ABORT, 'status update rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err == nil {
+		t.Fatal("expected enqueue to fail")
+	}
+	rows, err := db.ListDownloads(ctx, nil)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("queue after rollback = %+v, %v", rows, err)
+	}
+}

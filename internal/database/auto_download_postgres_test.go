@@ -84,3 +84,19 @@ func TestPostgresExclusionEnqueueRace(t *testing.T) {
 	}
 	testExclusionEnqueueRace(t, db)
 }
+
+func TestPostgresExclusionManualEnqueueRace(t *testing.T) {
+	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("AUDPLEXUS_TEST_POSTGRES_DSN is not set")
+	}
+	db, err := NewPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	testExclusionManualEnqueueRace(t, db)
+}

@@ -67,50 +67,62 @@ func (p *PostgresDB) autoDownloadStore() autoDownloadStore {
 }
 
 func (s *SQLiteDB) EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error) {
-	return s.autoDownloadStore().enqueue(ctx, item)
+	return s.autoDownloadStore().enqueue(ctx, item, true)
 }
 func (p *PostgresDB) EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error) {
-	return p.autoDownloadStore().enqueue(ctx, item)
+	return p.autoDownloadStore().enqueue(ctx, item, true)
 }
 
-func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue) (bool, error) {
+func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, automatic bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("begin automatic enqueue: %w", err)
+		return false, fmt.Errorf("begin enqueue: %w", err)
 	}
 	defer tx.Rollback()
 
-	query := `SELECT exclude_auto_download, status FROM books WHERE id = ? AND asin = ?`
+	query := `SELECT exclude_auto_download, status FROM books WHERE id = ?`
+	args := []interface{}{item.BookID}
+	if automatic {
+		query += ` AND asin = ?`
+		args = append(args, item.ASIN)
+	}
 	if s.postgres {
 		query += ` FOR UPDATE`
 	}
 	var excluded bool
 	var status BookStatus
-	if err := tx.QueryRowContext(ctx, s.query(query), item.BookID, item.ASIN).Scan(&excluded, &status); err != nil {
-		return false, fmt.Errorf("load book for automatic enqueue: %w", err)
+	if err := tx.QueryRowContext(ctx, s.query(query), args...).Scan(&excluded, &status); err != nil {
+		return false, fmt.Errorf("load book for enqueue: %w", err)
 	}
-	if excluded || status != BookStatusNew {
+	if automatic && (excluded || status != BookStatusNew) {
 		return false, nil
 	}
+	if automatic || strings.TrimSpace(string(item.Status)) == "" {
+		item.Status = DownloadStatusPending
+	}
 	now := time.Now()
+	item.CreatedAt = now
+	item.UpdatedAt = now
 	err = tx.QueryRowContext(ctx, s.query(
 		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
 		 RETURNING id`),
-		item.BookID, item.ASIN, item.Priority, DownloadStatusPending, now, now).Scan(&item.ID)
+		item.BookID, item.ASIN, item.Priority, item.Status, now, now).Scan(&item.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("insert automatic download: %w", err)
+		return false, fmt.Errorf("insert download: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ?`),
-		BookStatusQueued, now, item.BookID); err != nil {
-		return false, fmt.Errorf("mark automatic download queued: %w", err)
+	if item.Status == DownloadStatusPending {
+		if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ?`),
+			BookStatusQueued, now, item.BookID); err != nil {
+			return false, fmt.Errorf("mark download queued: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit automatic download: %w", err)
+		return false, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return true, nil
 }
