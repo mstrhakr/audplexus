@@ -1,0 +1,3 @@
+ALTER TABLE books ADD COLUMN exclude_auto_download BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE books ADD COLUMN exclusion_hold_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE books ADD COLUMN exclusion_hold_until BIGINT NOT NULL DEFAULT 0;

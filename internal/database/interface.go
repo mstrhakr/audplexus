@@ -28,6 +28,10 @@ type Database interface {
 
 	// Download Queue
 	EnqueueDownload(ctx context.Context, item *DownloadQueue) error
+	EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error)
+	PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error)
+	FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error)
+	RestoreAutomaticDownloads(ctx context.Context, ids []int64) error
 	GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error)
 	UpdateDownload(ctx context.Context, item *DownloadQueue) error
 	ListDownloads(ctx context.Context, status *DownloadStatus) ([]DownloadQueue, error)
@@ -122,6 +126,7 @@ type Database interface {
 // BookFilter defines parameters for listing books.
 type BookFilter struct {
 	Status *BookStatus
+	ExcludeAutoDownload *bool
 	// ExcludeStatuses filters out rows whose status matches any listed value.
 	// Used by derived UI buckets such as "available" = all minus unavailable.
 	ExcludeStatuses []BookStatus

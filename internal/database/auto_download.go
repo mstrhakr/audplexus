@@ -1,0 +1,308 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+var ErrExclusionHoldUnavailable = errors.New("selection is unavailable or its hold has expired")
+
+// autoDownloadStore shares transaction logic between the two SQL backends.
+type autoDownloadStore struct {
+	db       *sql.DB
+	postgres bool
+}
+
+const exclusionBatchSize = 400
+
+func exclusionIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("empty book selection")
+	}
+	ids = append([]int64(nil), ids...)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for i, id := range ids {
+		if id <= 0 || (i > 0 && id == ids[i-1]) {
+			return nil, fmt.Errorf("invalid book selection")
+		}
+	}
+	return ids, nil
+}
+
+func idBatch(ids []int64) (string, []interface{}) {
+	placeholders := make([]string, len(ids))
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return strings.Join(placeholders, ","), args
+}
+
+func (s autoDownloadStore) query(query string) string {
+	if !s.postgres {
+		return query
+	}
+	var b strings.Builder
+	n := 1
+	for _, c := range query {
+		if c == '?' {
+			fmt.Fprintf(&b, "$%d", n)
+			n++
+		} else {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
+func (s *SQLiteDB) autoDownloadStore() autoDownloadStore { return autoDownloadStore{db: s.db} }
+func (p *PostgresDB) autoDownloadStore() autoDownloadStore {
+	return autoDownloadStore{db: p.db, postgres: true}
+}
+
+func (s *SQLiteDB) EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error) {
+	return s.autoDownloadStore().enqueue(ctx, item)
+}
+func (p *PostgresDB) EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error) {
+	return p.autoDownloadStore().enqueue(ctx, item)
+}
+
+func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin automatic enqueue: %w", err)
+	}
+	defer tx.Rollback()
+
+	query := `SELECT exclude_auto_download, status FROM books WHERE id = ? AND asin = ?`
+	if s.postgres {
+		query += ` FOR UPDATE`
+	}
+	var excluded bool
+	var status BookStatus
+	if err := tx.QueryRowContext(ctx, s.query(query), item.BookID, item.ASIN).Scan(&excluded, &status); err != nil {
+		return false, fmt.Errorf("load book for automatic enqueue: %w", err)
+	}
+	if excluded || status != BookStatusNew {
+		return false, nil
+	}
+	now := time.Now()
+	err = tx.QueryRowContext(ctx, s.query(
+		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
+		 RETURNING id`),
+		item.BookID, item.ASIN, item.Priority, DownloadStatusPending, now, now).Scan(&item.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("insert automatic download: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ?`),
+		BookStatusQueued, now, item.BookID); err != nil {
+		return false, fmt.Errorf("mark automatic download queued: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit automatic download: %w", err)
+	}
+	return true, nil
+}
+
+func (s *SQLiteDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*ExclusionPreview, error) {
+	return s.autoDownloadStore().prepare(ctx, ids, token, expires)
+}
+func (p *PostgresDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*ExclusionPreview, error) {
+	return p.autoDownloadStore().prepare(ctx, ids, token, expires)
+}
+
+func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token string, expires time.Time) (*ExclusionPreview, error) {
+	now := time.Now().Unix()
+	if len(ids) == 0 || token == "" || expires.Unix() <= now {
+		return nil, ErrExclusionHoldUnavailable
+	}
+	var err error
+	ids, err = exclusionIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin exclusion hold: %w", err)
+	}
+	defer tx.Rollback()
+	for start := 0; start < len(ids); start += exclusionBatchSize {
+		end := min(start+exclusionBatchSize, len(ids))
+		placeholders, bookArgs := idBatch(ids[start:end])
+		args := []interface{}{token, expires.Unix()}
+		args = append(args, bookArgs...)
+		args = append(args, now)
+		result, err := tx.ExecContext(ctx, s.query(
+			`UPDATE books SET exclusion_hold_token = ?, exclusion_hold_until = ?
+			 WHERE id IN (`+placeholders+`) AND exclusion_hold_until <= ?`), args...)
+		if err != nil {
+			return nil, fmt.Errorf("hold selected books: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("check held book: %w", err)
+		}
+		if n != int64(end-start) {
+			return nil, ErrExclusionHoldUnavailable
+		}
+	}
+	preview := &ExclusionPreview{Selected: len(ids), Active: []string{}}
+	rows, err := tx.QueryContext(ctx, s.query(
+		`SELECT q.status, b.title FROM download_queue q JOIN books b ON b.id = q.book_id
+		 WHERE b.exclusion_hold_token = ? AND q.status IN ('pending', 'active')`), token)
+	if err != nil {
+		return nil, fmt.Errorf("inspect held downloads: %w", err)
+	}
+	for rows.Next() {
+		var status DownloadStatus
+		var title string
+		if err := rows.Scan(&status, &title); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan held download: %w", err)
+		}
+		if status == DownloadStatusPending {
+			preview.Waiting++
+		} else {
+			preview.Active = append(preview.Active, title)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("read held downloads: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close held downloads: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit exclusion hold: %w", err)
+	}
+	return preview, nil
+}
+
+func (s *SQLiteDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) {
+	return s.autoDownloadStore().finish(ctx, token, apply, remove)
+}
+func (p *PostgresDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) {
+	return p.autoDownloadStore().finish(ctx, token, apply, remove)
+}
+
+func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remove bool) (int, error) {
+	if token == "" {
+		return 0, ErrExclusionHoldUnavailable
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin exclusion completion: %w", err)
+	}
+	defer tx.Rollback()
+	locked, err := tx.ExecContext(ctx, s.query(
+		`UPDATE books SET exclusion_hold_until = exclusion_hold_until
+		 WHERE exclusion_hold_token = ? AND exclusion_hold_until > ?`), token, time.Now().Unix())
+	if err != nil {
+		return 0, fmt.Errorf("lock exclusion hold: %w", err)
+	}
+	lockedCount, err := locked.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("check locked exclusion hold: %w", err)
+	}
+	var count int
+	var expiry sql.NullInt64
+	if err := tx.QueryRowContext(ctx, s.query(
+		`SELECT COUNT(*), MIN(exclusion_hold_until) FROM books WHERE exclusion_hold_token = ?`), token).Scan(&count, &expiry); err != nil {
+		return 0, fmt.Errorf("check exclusion hold: %w", err)
+	}
+	if count == 0 || int64(count) != lockedCount || !expiry.Valid || expiry.Int64 <= time.Now().Unix() {
+		return 0, ErrExclusionHoldUnavailable
+	}
+	removed := 0
+	if apply && remove {
+		rows, err := tx.QueryContext(ctx, s.query(
+			`UPDATE download_queue SET status = 'cancelled', updated_at = ?
+			 WHERE status = 'pending' AND book_id IN (SELECT id FROM books WHERE exclusion_hold_token = ?)
+			 RETURNING book_id`), time.Now(), token)
+		if err != nil {
+			return 0, fmt.Errorf("remove held downloads: %w", err)
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return 0, fmt.Errorf("scan removed download: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("read removed downloads: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return 0, fmt.Errorf("close removed downloads: %w", err)
+		}
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ? AND status = ?`),
+				BookStatusNew, time.Now(), id, BookStatusQueued); err != nil {
+				return 0, fmt.Errorf("reset removed book: %w", err)
+			}
+		}
+		removed = len(ids)
+	}
+	if _, err := tx.ExecContext(ctx, s.query(
+		`UPDATE books SET exclude_auto_download = CASE WHEN ? THEN TRUE ELSE exclude_auto_download END,
+		 exclusion_hold_token = '', exclusion_hold_until = 0 WHERE exclusion_hold_token = ?`), apply, token); err != nil {
+		return 0, fmt.Errorf("complete exclusion hold: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit exclusion completion: %w", err)
+	}
+	return removed, nil
+}
+
+func (s *SQLiteDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error {
+	return s.autoDownloadStore().restore(ctx, ids)
+}
+func (p *PostgresDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error {
+	return p.autoDownloadStore().restore(ctx, ids)
+}
+
+func (s autoDownloadStore) restore(ctx context.Context, ids []int64) error {
+	ids, err := exclusionIDs(ids)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin restore automatic downloads: %w", err)
+	}
+	defer tx.Rollback()
+	for start := 0; start < len(ids); start += exclusionBatchSize {
+		end := min(start+exclusionBatchSize, len(ids))
+		placeholders, args := idBatch(ids[start:end])
+		result, err := tx.ExecContext(ctx, s.query(`UPDATE books SET exclude_auto_download = FALSE WHERE id IN (`+placeholders+`)`), args...)
+		if err != nil {
+			return fmt.Errorf("restore selected books: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check restored books: %w", err)
+		}
+		if n != int64(end-start) {
+			return fmt.Errorf("some selected books no longer exist")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit restored books: %w", err)
+	}
+	return nil
+}

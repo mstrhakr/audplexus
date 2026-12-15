@@ -102,6 +102,10 @@ func (s *settingsOnlyStubDB) DeleteBook(ctx context.Context, id int64) error { r
 func (s *settingsOnlyStubDB) EnqueueDownload(ctx context.Context, i *database.DownloadQueue) error {
 	return nil
 }
+func (s *settingsOnlyStubDB) EnqueueAutomaticDownload(ctx context.Context, i *database.DownloadQueue) (bool, error) { return false, nil }
+func (s *settingsOnlyStubDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*database.ExclusionPreview, error) { return nil, nil }
+func (s *settingsOnlyStubDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) { return 0, nil }
+func (s *settingsOnlyStubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error { return nil }
 func (s *settingsOnlyStubDB) GetNextPendingDownload(ctx context.Context) (*database.DownloadQueue, error) {
 	return nil, nil
 }

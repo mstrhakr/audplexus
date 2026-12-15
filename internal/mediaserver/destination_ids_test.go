@@ -50,6 +50,10 @@ func (d *destinationIDsStubDB) UpsertBook(ctx context.Context, book *database.Bo
 func (d *destinationIDsStubDB) UpdateBookStatus(ctx context.Context, id int64, status database.BookStatus) error { return nil }
 func (d *destinationIDsStubDB) DeleteBook(ctx context.Context, id int64) error { return nil }
 func (d *destinationIDsStubDB) EnqueueDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
+func (d *destinationIDsStubDB) EnqueueAutomaticDownload(ctx context.Context, item *database.DownloadQueue) (bool, error) { return false, nil }
+func (d *destinationIDsStubDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*database.ExclusionPreview, error) { return nil, nil }
+func (d *destinationIDsStubDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) { return 0, nil }
+func (d *destinationIDsStubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error { return nil }
 func (d *destinationIDsStubDB) GetNextPendingDownload(ctx context.Context) (*database.DownloadQueue, error) { return nil, nil }
 func (d *destinationIDsStubDB) UpdateDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
 func (d *destinationIDsStubDB) ListDownloads(ctx context.Context, status *database.DownloadStatus) ([]database.DownloadQueue, error) { return nil, nil }

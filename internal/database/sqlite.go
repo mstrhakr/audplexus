@@ -75,7 +75,7 @@ func (s *SQLiteDB) GetBook(ctx context.Context, id int64) (*Book, error) {
 	return s.scanBook(s.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE id = ?`, id))
 }
@@ -84,7 +84,7 @@ func (s *SQLiteDB) GetBookByASIN(ctx context.Context, asin string) (*Book, error
 	return s.scanBook(s.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE asin = ?`, asin))
 }
@@ -121,7 +121,7 @@ func (s *SQLiteDB) ListBooks(ctx context.Context, filter BookFilter) ([]Book, in
 
 	query := `SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 	                 duration, series, series_position, cover_url, purchase_date, release_date,
-	                 drm_type, status, unavailable_reason, file_path, file_size,
+	                 drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 	                 created_at, updated_at
 	          FROM books` + where + orderBy + limit + offset
 
@@ -248,8 +248,12 @@ func (s *SQLiteDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, 
 
 	row := tx.QueryRowContext(ctx,
 		`SELECT id, book_id, asin, priority, status, progress, error, started_at, completed_at, created_at, updated_at
-		 FROM download_queue WHERE status IN (?, ?) ORDER BY priority DESC, created_at ASC LIMIT 1`,
-		DownloadStatusPending, DownloadStatusReorganize)
+		 FROM download_queue WHERE status IN (?, ?)
+		   AND (status = ? OR NOT EXISTS (
+		     SELECT 1 FROM books WHERE books.id = download_queue.book_id AND exclusion_hold_until > ?
+		   ))
+		 ORDER BY priority DESC, created_at ASC LIMIT 1`,
+		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusReorganize, time.Now().Unix())
 
 	var d DownloadQueue
 	if err := row.Scan(&d.ID, &d.BookID, &d.ASIN, &d.Priority, &d.Status, &d.Progress,
@@ -758,7 +762,7 @@ func (s *SQLiteDB) scanBook(row *sql.Row) (*Book, error) {
 	err := row.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -774,7 +778,7 @@ func (s *SQLiteDB) scanBookRow(rows *sql.Rows) (*Book, error) {
 	err := rows.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("scan book row: %w", err)
@@ -827,6 +831,10 @@ func buildBookWhere(filter BookFilter) (string, []interface{}) {
 	var clauses []string
 	var args []interface{}
 
+	if filter.ExcludeAutoDownload != nil {
+		clauses = append(clauses, "exclude_auto_download = ?")
+		args = append(args, *filter.ExcludeAutoDownload)
+	}
 	if filter.Status != nil {
 		clauses = append(clauses, "status = ?")
 		args = append(args, *filter.Status)

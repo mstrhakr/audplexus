@@ -31,6 +31,7 @@ type Book struct {
 	DRMType        string     `json:"drm_type"` // "Adrm" or "Mpeg"
 	Status             BookStatus `json:"status"`
 	UnavailableReason  string     `json:"unavailable_reason,omitempty"`
+	ExcludeAutoDownload bool      `json:"exclude_auto_download"`
 	FilePath           string     `json:"file_path"`
 	FileSize           int64      `json:"file_size"`
 	CreatedAt      time.Time  `json:"created_at"`
@@ -76,6 +77,13 @@ type DownloadQueue struct {
 	CompletedAt *time.Time     `json:"completed_at"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
+}
+
+// ExclusionPreview describes work held while an exclusion is confirmed.
+type ExclusionPreview struct {
+	Selected int      `json:"selected"`
+	Waiting  int      `json:"waiting"`
+	Active   []string `json:"active"`
 }
 
 // DownloadStatus represents the state of a download job.
