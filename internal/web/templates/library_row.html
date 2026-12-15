@@ -1,5 +1,6 @@
 {{define "library_row.html"}}
 <tr id="book-row-{{.Book.ID}}">
+    <td><input type="checkbox" class="select-library-book" value="{{.Book.ID}}" aria-label="Select {{.Book.Title}}"></td>
     <td class="col-cover">
         <a href="/library/{{.Book.ID}}" class="book-detail-link" data-book-id="{{.Book.ID}}" aria-label="Open details for {{.Book.Title}}">
             {{if .Book.CoverURL}}
@@ -12,6 +13,7 @@
     <td class="col-title">
         <div class="cell-title">
             <a href="/library/{{.Book.ID}}" class="book-detail-link" data-book-id="{{.Book.ID}}">{{.Book.Title}}</a>
+            {{if .Book.ExcludeAutoDownload}}<small>Excluded from auto-download</small>{{end}}
             {{if eq (printf "%s" .Book.Status) "unavailable"}}
             <div class="unavailable-inline" role="status" style="display:inline-flex;gap:.35rem;align-items:center;color:#e0a14b;font-size:.78rem;margin-left:.4rem;vertical-align:middle;">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:0 0 auto;"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -114,6 +116,11 @@
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
                     </summary>
                     <div class="row-more-panel" role="menu">
+                        {{if .Book.ExcludeAutoDownload}}
+                        <button type="button" class="row-more-item restore-auto-download" data-book-id="{{.Book.ID}}" role="menuitem">Include in auto-download</button>
+                        {{else}}
+                        <button type="button" class="row-more-item exclude-auto-download" data-book-id="{{.Book.ID}}" role="menuitem">Exclude from auto-download</button>
+                        {{end}}
                         {{if or (eq $status "new") (eq $status "failed")}}
                         <a class="row-more-item book-detail-link" href="/library/{{.Book.ID}}" data-book-id="{{.Book.ID}}" role="menuitem">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>

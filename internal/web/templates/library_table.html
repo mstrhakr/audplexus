@@ -1,26 +1,31 @@
 {{define "library_table.html"}}
-{{$search := .Filter.Search}}
-{{$status := .ActiveStatus}}
 {{$sort := .Filter.SortBy}}
 {{$dir := .Filter.SortDir}}
-<div class="table-wrap">
+<div class="table-wrap" id="library-selection" data-total="{{.Total}}">
+    <div class="actions" style="padding:.5rem;">
+        <span id="selection-count" aria-live="polite">No books selected</span>
+        <button type="button" class="btn btn-small btn-secondary" id="select-all-matching" hidden>Select all {{.Total}} matching books</button>
+        <button type="button" class="btn btn-small btn-secondary" id="exclude-selected" disabled>Exclude from auto-download</button>
+        <button type="button" class="btn btn-small btn-secondary" id="restore-selected" disabled>Include in auto-download</button>
+    </div>
     <table class="tbl">
         <thead>
             <tr>
+                <th><input type="checkbox" id="select-library-page" aria-label="Select books on this page"></th>
                 <th class="col-cover">Cover</th>
                 <th class="sortable {{if eq $sort "title"}}sorted{{end}}">
-                    <a href="?sort=title&dir={{if and (eq $sort "title") (eq $dir "asc")}}desc{{else}}asc{{end}}{{if $search}}&search={{$search}}{{end}}{{if $status}}&status={{$status}}{{end}}">Title <span class="sort-ind">{{if eq $sort "title"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
+                    <a href="{{index .SortLinks "title"}}">Title <span class="sort-ind">{{if eq $sort "title"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
                 </th>
                 <th class="sortable {{if eq $sort "author"}}sorted{{end}}">
-                    <a href="?sort=author&dir={{if and (eq $sort "author") (eq $dir "asc")}}desc{{else}}asc{{end}}{{if $search}}&search={{$search}}{{end}}{{if $status}}&status={{$status}}{{end}}">Author <span class="sort-ind">{{if eq $sort "author"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
+                    <a href="{{index .SortLinks "author"}}">Author <span class="sort-ind">{{if eq $sort "author"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
                 </th>
                 <th>Series</th>
                 <th>Duration</th>
                 <th class="sortable {{if eq $sort "purchase_date"}}sorted{{end}}">
-                    <a href="?sort=purchase_date&dir={{if and (eq $sort "purchase_date") (eq $dir "asc")}}desc{{else}}asc{{end}}{{if $search}}&search={{$search}}{{end}}{{if $status}}&status={{$status}}{{end}}">Purchased <span class="sort-ind">{{if eq $sort "purchase_date"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
+                    <a href="{{index .SortLinks "purchase_date"}}">Purchased <span class="sort-ind">{{if eq $sort "purchase_date"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
                 </th>
                 <th class="sortable {{if eq $sort "status"}}sorted{{end}}">
-                    <a href="?sort=status&dir={{if and (eq $sort "status") (eq $dir "asc")}}desc{{else}}asc{{end}}{{if $search}}&search={{$search}}{{end}}{{if $status}}&status={{$status}}{{end}}">Status <span class="sort-ind">{{if eq $sort "status"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
+                    <a href="{{index .SortLinks "status"}}">Status <span class="sort-ind">{{if eq $sort "status"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>
                 </th>
                 <th title="Where this book lives: local disk and each enabled destination">Presence</th>
                 <th class="col-actions">Actions</th>
@@ -30,7 +35,7 @@
             {{range .Books}}
             {{template "library_row.html" (dict "Book" . "BookAction" (index $.BookActions .ID) "Presence" (index $.BookPresence .ID) "Accounts" (index $.BookAccounts .ID))}}
             {{else}}
-            <tr><td colspan="9" class="empty">No books match these filters.</td></tr>
+            <tr><td colspan="10" class="empty">No books match these filters.</td></tr>
             {{end}}
         </tbody>
     </table>
@@ -39,9 +44,7 @@
             {{if eq .Total 0}}0{{else}}{{.PageFrom}}–{{.PageTo}}{{end}} of {{.Total}}
         </span>
         <div class="pager">
-            {{$base := printf "/library?sort=%s&dir=%s" $sort $dir}}
-            {{if $search}}{{$base = printf "%s&search=%s" $base $search}}{{end}}
-            {{if $status}}{{$base = printf "%s&status=%s" $base $status}}{{end}}
+            {{$base := printf "/library?%s" .FilterQuery}}
             {{if le .PageNum 1}}
             <span class="pg-btn" aria-disabled="true">‹</span>
             {{else}}

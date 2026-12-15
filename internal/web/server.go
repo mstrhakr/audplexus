@@ -721,6 +721,9 @@ func (s *Server) setupRoutes() {
 		api.GET("/sync/status.json", s.handleSyncStatusJSON)
 		api.GET("/dashboard/summary", s.handleDashboardSummary)
 		api.GET("/dashboard/downloads", s.handleDashboardDownloads)
+		api.POST("/library/exclusions/prepare", s.handlePrepareDownloadExclusion)
+		api.POST("/library/exclusions/finish", s.handleFinishDownloadExclusion)
+		api.POST("/library/exclusions/restore", s.handleRestoreAutomaticDownloads)
 		api.POST("/downloads/queue-all", s.handleQueueAll)
 		api.POST("/downloads/queue/:asin", s.handleQueueBook)
 		api.POST("/downloads/cancel/:id", s.handleCancelDownload)
@@ -1268,37 +1271,10 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		}
 	}
 
-	filter := database.BookFilter{
-		Search:  c.Query("search"),
-		SortBy:  c.DefaultQuery("sort", "purchase_date"),
-		SortDir: c.DefaultQuery("dir", "desc"),
-		Limit:   pageSize,
-		Offset:  (pageNum - 1) * pageSize,
-	}
-
+	filter := libraryBookFilter(c.Request.URL.Query())
+	filter.Limit = pageSize
+	filter.Offset = (pageNum - 1) * pageSize
 	statusStr := c.Query("status")
-	if statusStr != "" {
-		switch statusStr {
-		case "available":
-			filter.ExcludeStatuses = []database.BookStatus{database.BookStatusUnavailable}
-		default:
-			status := database.BookStatus(statusStr)
-			filter.Status = &status
-		}
-	}
-
-	// Presence filters. on_disk is a tri-state: missing/empty = any,
-	// "yes" = on disk, "no" = missing locally. Per-destination filters
-	// arrive as presence_<dest_id>=in|out — iterating the raw query
-	// keeps the param list extensible as the user adds destinations.
-	switch c.Query("on_disk") {
-	case "yes":
-		v := true
-		filter.OnDisk = &v
-	case "no":
-		v := false
-		filter.OnDisk = &v
-	}
 	destFilterState := map[string]string{}
 	for key, vals := range c.Request.URL.Query() {
 		if !strings.HasPrefix(key, "presence_") || len(vals) == 0 {
@@ -1307,10 +1283,8 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		destID := strings.TrimPrefix(key, "presence_")
 		switch vals[0] {
 		case "in":
-			filter.PresentInDestinations = append(filter.PresentInDestinations, destID)
 			destFilterState[destID] = "in"
 		case "out":
-			filter.MissingFromDestinations = append(filter.MissingFromDestinations, destID)
 			destFilterState[destID] = "out"
 		}
 	}
@@ -1318,7 +1292,6 @@ func (s *Server) handleLibrary(c *gin.Context) {
 	// Account filter — only meaningful (and only rendered) when more than
 	// one Audible account is connected.
 	accountFilter := c.Query("account")
-	filter.AccountID = accountFilter
 
 	books, total, err := s.db.ListBooks(ctx, filter)
 	if err != nil {
@@ -1331,6 +1304,14 @@ func (s *Server) handleLibrary(c *gin.Context) {
 
 	counts := s.libraryStatusCounts(ctx)
 	coverageBasis := s.coverageBasis(ctx)
+	newStatus := database.BookStatusNew
+	excluded := false
+	_, queueableCount, err := s.db.ListBooks(ctx, database.BookFilter{Status: &newStatus, ExcludeAutoDownload: &excluded, Limit: 1})
+	if err != nil {
+		webLog.Error().Err(err).Msg("failed to count queueable books")
+		c.HTML(http.StatusInternalServerError, "library.html", gin.H{"Error": "Failed to load library"})
+		return
+	}
 
 	totalPages := (total + pageSize - 1) / pageSize
 	if totalPages < 1 {
@@ -1343,6 +1324,20 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		to = 0
 	}
 
+	filterQuery := c.Request.URL.Query()
+	filterQuery.Del("page")
+	sortLinks := make(map[string]string, 4)
+	for _, column := range []string{"title", "author", "purchase_date", "status"} {
+		values := c.Request.URL.Query()
+		values.Del("page")
+		direction := "asc"
+		if filter.SortBy == column && filter.SortDir == "asc" {
+			direction = "desc"
+		}
+		values.Set("sort", column)
+		values.Set("dir", direction)
+		sortLinks[column] = "/library?" + values.Encode()
+	}
 	data := gin.H{
 		"Books":           books,
 		"Total":           total,
@@ -1351,10 +1346,12 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		"BookActions":     buildLibraryBookActions(books, s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)),
 		"BookPresence":    s.computeBookPresence(ctx, books),
 		"StatusCounts":    counts,
+		"QueueableCount":  queueableCount,
 		"ActiveStatus":    statusStr,
 		"CoverageBasis":   coverageBasis,
 		"PresenceFilters": s.libraryPresenceFilterOpts(ctx, destFilterState),
 		"OnDiskFilter":    c.Query("on_disk"),
+		"ExclusionFilter": c.Query("excluded"),
 		"AccountFilters":  accountOpts,
 		"AccountFilter":   accountFilter,
 		"BookAccounts":    bookAccounts,
@@ -1364,6 +1361,8 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		"PageFrom":        from,
 		"PageTo":          to,
 		"PageNums":        paginationNumbers(pageNum, totalPages),
+		"FilterQuery":     filterQuery.Encode(),
+		"SortLinks":       sortLinks,
 	}
 
 	// For HTMX partial requests, render only the table body
@@ -1559,7 +1558,7 @@ func buildLibraryBookActions(books []database.Book, autoQueueNew bool) map[int64
 		statusText := strings.ToLower(strings.TrimSpace(string(b.Status)))
 		a.ShowCancel = b.Status == database.BookStatusQueued || b.Status == database.BookStatusDownloading || b.Status == database.BookStatusDecrypting || b.Status == database.BookStatusProcessing || statusText == "converting"
 		a.ShowDelete = b.Status == database.BookStatusComplete && strings.TrimSpace(b.FilePath) != ""
-		a.DeleteConfirm = buildDeleteMediaConfirm(b.Title, autoQueueNew)
+		a.DeleteConfirm = buildDeleteMediaConfirm(b.Title, autoQueueNew && !b.ExcludeAutoDownload)
 
 		if b.Status == database.BookStatusComplete {
 			if format, label, confirm, ok := conversionActionForPath(b.FilePath); ok {
@@ -4409,8 +4408,11 @@ func (s *Server) handleDeleteBookMedia(c *gin.Context) {
 	}
 
 	autoQueueNew := s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)
+	queued := false
 	if autoQueueNew {
-		if _, err := s.downloads.QueueBook(ctx, book.ID, book.ASIN, 100); err != nil {
+		var err error
+		queued, err = s.downloads.QueueAutomaticBook(ctx, book.ID, book.ASIN, 100)
+		if err != nil {
 			webLog.Warn().Err(err).Int64("book_id", book.ID).Str("asin", book.ASIN).Msg("failed to auto-queue book after delete-media reset")
 		}
 	}
@@ -4419,7 +4421,7 @@ func (s *Server) handleDeleteBookMedia(c *gin.Context) {
 	}
 
 	msg := fmt.Sprintf("Deleted files and reset '%s' to new", book.Title)
-	if autoQueueNew {
+	if queued {
 		msg += "; redownload queued immediately"
 	}
 	if c.Query("view") == "row" {

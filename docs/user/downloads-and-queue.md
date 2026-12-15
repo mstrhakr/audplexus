@@ -10,6 +10,18 @@ From Library or Dashboard:
 - Queue all new books
 - A book already queued or processing is skipped rather than queued twice.
 
+To leave books in your library without automatically downloading them, select
+them in the Library and choose **Exclude from auto-download**. Select the page
+checkbox to select the current page; you can then select all matching books
+across pages. Use the automatic-download filter to find excluded books and
+**Include in auto-download** to restore them.
+
+Excluding books pauses their waiting download jobs for up to five minutes while
+you choose whether to remove or keep those jobs. Jobs already active continue;
+cancel them manually if needed. If the confirmation is abandoned, waiting jobs
+resume after the hold expires. Exclusion does not stop Audible sync or prevent
+an individually requested download. **Queue New** skips excluded books.
+
 ![Library queue single action](./screenshots/library-queue-book-actions-queue.png)
 ![Dashboard queue all new action](./screenshots/downloads-queue-controls-queue-all-new.png)
 
