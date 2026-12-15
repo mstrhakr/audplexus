@@ -220,10 +220,18 @@ func (s *SQLiteDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) err
 	}
 	result, err := s.db.ExecContext(ctx,
 		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING`,
 		item.BookID, item.ASIN, item.Priority, item.Status, item.CreatedAt, item.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("enqueue download: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enqueue download: check insert result: %w", err)
+	}
+	if rowsAffected == 0 {
+		return ErrDownloadAlreadyQueued
 	}
 	item.ID, _ = result.LastInsertId()
 	return nil
@@ -339,20 +347,26 @@ func (s *SQLiteDB) RetryDownload(ctx context.Context, id int64) error {
 	}
 
 	now := time.Now()
-	// Cancel ALL failed entries for this ASIN to prevent duplicate queuing.
+	var newID int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
+		 RETURNING id`,
+		bookID, asin, priority, DownloadStatusPending, now, now).Scan(&newID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return ErrDownloadAlreadyQueued
+		}
+		return fmt.Errorf("retry download: enqueue: %w", err)
+	}
+
+	// Preserve the failed rows unless the replacement was actually queued.
 	_, err = tx.ExecContext(ctx,
 		`UPDATE download_queue SET status = ?, updated_at = ? WHERE asin = ? AND status = ?`,
 		DownloadStatusCancelled, now, asin, DownloadStatusFailed)
 	if err != nil {
 		return fmt.Errorf("retry download: cancel duplicates: %w", err)
-	}
-
-	// Insert a single fresh pending entry.
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		bookID, asin, priority, DownloadStatusPending, now, now)
-	if err != nil {
-		return fmt.Errorf("retry download: enqueue: %w", err)
 	}
 
 	// Reset book status to queued.
@@ -403,30 +417,30 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	// Skip ASINs that already have a pending or active queue entry.
-	var toRetry []entry
+	var retried int64
 	for _, e := range entries {
-		var count int
-		_ = tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM download_queue WHERE asin = ? AND status IN (?, ?)`,
-			e.asin, DownloadStatusPending, DownloadStatusActive).Scan(&count)
-		if count == 0 {
-			toRetry = append(toRetry, e)
+		result, err := tx.ExecContext(ctx,
+			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING`,
+			e.bookID, e.asin, e.priority, DownloadStatusPending, now, now)
+		if err != nil {
+			return 0, fmt.Errorf("retry all: enqueue %s: %w", e.asin, err)
 		}
-	}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("retry all: check enqueue %s: %w", e.asin, err)
+		}
+		if inserted == 0 {
+			continue
+		}
+		retried++
 
-	for _, e := range toRetry {
 		// Cancel all failed entries for this ASIN.
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE download_queue SET status = ?, updated_at = ? WHERE asin = ? AND status = ?`,
 			DownloadStatusCancelled, now, e.asin, DownloadStatusFailed); err != nil {
 			return 0, fmt.Errorf("retry all: cancel %s: %w", e.asin, err)
-		}
-		// Insert one fresh pending entry.
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			e.bookID, e.asin, e.priority, DownloadStatusPending, now, now); err != nil {
-			return 0, fmt.Errorf("retry all: enqueue %s: %w", e.asin, err)
 		}
 		// Reset book status.
 		if _, err := tx.ExecContext(ctx,
@@ -439,7 +453,7 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return int64(len(toRetry)), nil
+	return retried, nil
 }
 
 // --- Sync History ---
@@ -1037,4 +1051,3 @@ func (s *SQLiteDB) DeleteExpiredSessions(ctx context.Context, now time.Time) (in
 	}
 	return res.RowsAffected()
 }
-

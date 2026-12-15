@@ -214,9 +214,14 @@ func (p *PostgresDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) e
 	}
 	err := p.db.QueryRowContext(ctx,
 		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
+		 RETURNING id`,
 		item.BookID, item.ASIN, item.Priority, item.Status, item.CreatedAt, item.UpdatedAt).Scan(&item.ID)
 	if err != nil {
+		if err == sql.ErrNoRows {
+			return ErrDownloadAlreadyQueued
+		}
 		return fmt.Errorf("enqueue download: %w", err)
 	}
 	return nil
@@ -322,19 +327,25 @@ func (p *PostgresDB) RetryDownload(ctx context.Context, id int64) error {
 	}
 
 	now := time.Now()
-	// Cancel ALL failed entries for this ASIN to prevent duplicate queuing.
+	var newID int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
+		 RETURNING id`,
+		bookID, asin, priority, DownloadStatusPending, now, now).Scan(&newID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return ErrDownloadAlreadyQueued
+		}
+		return fmt.Errorf("retry download: enqueue: %w", err)
+	}
+
 	_, err = tx.ExecContext(ctx,
 		`UPDATE download_queue SET status = $1, updated_at = $2 WHERE asin = $3 AND status = $4`,
 		DownloadStatusCancelled, now, asin, DownloadStatusFailed)
 	if err != nil {
 		return fmt.Errorf("retry download: cancel duplicates: %w", err)
-	}
-
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		bookID, asin, priority, DownloadStatusPending, now, now)
-	if err != nil {
-		return fmt.Errorf("retry download: enqueue: %w", err)
 	}
 
 	_, err = tx.ExecContext(ctx,
@@ -383,27 +394,27 @@ func (p *PostgresDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	var toRetry []entry
+	var retried int64
 	for _, e := range entries {
-		var count int
-		_ = tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM download_queue WHERE asin = $1 AND status IN ($2, $3)`,
-			e.asin, DownloadStatusPending, DownloadStatusActive).Scan(&count)
-		if count == 0 {
-			toRetry = append(toRetry, e)
+		var newID int64
+		err := tx.QueryRowContext(ctx,
+			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6)
+			 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
+			 RETURNING id`,
+			e.bookID, e.asin, e.priority, DownloadStatusPending, now, now).Scan(&newID)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return 0, fmt.Errorf("retry all: enqueue %s: %w", e.asin, err)
 		}
-	}
+		retried++
 
-	for _, e := range toRetry {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE download_queue SET status = $1, updated_at = $2 WHERE asin = $3 AND status = $4`,
 			DownloadStatusCancelled, now, e.asin, DownloadStatusFailed); err != nil {
 			return 0, fmt.Errorf("retry all: cancel %s: %w", e.asin, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-			e.bookID, e.asin, e.priority, DownloadStatusPending, now, now); err != nil {
-			return 0, fmt.Errorf("retry all: enqueue %s: %w", e.asin, err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE books SET status = $1, updated_at = $2 WHERE id = $3`,
@@ -415,7 +426,7 @@ func (p *PostgresDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return int64(len(toRetry)), nil
+	return retried, nil
 }
 
 // --- Sync History ---

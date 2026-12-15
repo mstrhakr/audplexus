@@ -3302,7 +3302,7 @@ func (s *Server) handleQueueBook(c *gin.Context) {
 		return
 	}
 	if !didQueue {
-		c.JSON(http.StatusOK, gin.H{"status": "skipped", "asin": asin, "reason": "already_exists"})
+		c.JSON(http.StatusOK, gin.H{"status": "skipped", "asin": asin, "reason": "already_exists_or_queued"})
 		return
 	}
 
@@ -3415,6 +3415,10 @@ func (s *Server) handleRetryDownload(c *gin.Context) {
 	}
 
 	if err := s.db.RetryDownload(ctx, id); err != nil {
+		if errors.Is(err, database.ErrDownloadAlreadyQueued) {
+			c.JSON(http.StatusOK, gin.H{"status": "already_queued"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -4659,6 +4663,7 @@ func (s *Server) handleReorganizeLibrary(c *gin.Context) {
 	}
 
 	queued := 0
+	alreadyQueued := 0
 	failed := 0
 	for i := range sum.Moves {
 		m := &sum.Moves[i]
@@ -4668,6 +4673,10 @@ func (s *Server) handleReorganizeLibrary(c *gin.Context) {
 			Status: database.DownloadStatusReorganize,
 		}
 		if insertErr := s.db.EnqueueDownload(ctx, dl); insertErr != nil {
+			if errors.Is(insertErr, database.ErrDownloadAlreadyQueued) {
+				alreadyQueued++
+				continue
+			}
 			failed++
 			webLog.Warn().Err(insertErr).Str("asin", m.ASIN).Msg("reorganize: queue insert failed")
 			continue
@@ -4675,7 +4684,7 @@ func (s *Server) handleReorganizeLibrary(c *gin.Context) {
 		queued++
 	}
 
-	msg := fmt.Sprintf("Queued %d book(s) to move; %d already organized, %d missing on disk", queued, sum.Unchanged, sum.Missing)
+	msg := fmt.Sprintf("Queued %d book(s) to move; %d already queued or running, %d already organized, %d missing on disk", queued, alreadyQueued, sum.Unchanged, sum.Missing)
 	if failed > 0 {
 		msg += fmt.Sprintf(", %d failed to queue", failed)
 	}
@@ -4684,12 +4693,13 @@ func (s *Server) handleReorganizeLibrary(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"success":   true,
-		"message":   msg,
-		"queued":    queued,
-		"unchanged": sum.Unchanged,
-		"missing":   sum.Missing,
-		"failed":    failed,
+		"success":        true,
+		"message":        msg,
+		"queued":         queued,
+		"already_queued": alreadyQueued,
+		"unchanged":      sum.Unchanged,
+		"missing":        sum.Missing,
+		"failed":         failed,
 	})
 }
 

@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1277,6 +1278,9 @@ func (dm *DownloadManager) QueueBook(ctx context.Context, bookID int64, asin str
 		Status:   database.DownloadStatusPending,
 	}
 	if err := dm.db.EnqueueDownload(ctx, item); err != nil {
+		if errors.Is(err, database.ErrDownloadAlreadyQueued) {
+			return false, nil
+		}
 		return false, fmt.Errorf("queue download: %w", err)
 	}
 	if err := dm.db.UpdateBookStatus(ctx, bookID, database.BookStatusQueued); err != nil {

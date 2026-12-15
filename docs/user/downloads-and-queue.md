@@ -8,6 +8,7 @@ From Library or Dashboard:
 
 - Queue single book
 - Queue all new books
+- A book already queued or processing is skipped rather than queued twice.
 
 ![Library queue single action](./screenshots/library-queue-book-actions-queue.png)
 ![Dashboard queue all new action](./screenshots/downloads-queue-controls-queue-all-new.png)
