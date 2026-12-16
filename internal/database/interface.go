@@ -35,7 +35,7 @@ type Database interface {
 	EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error)
 	PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error)
 	FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error)
-	RestoreAutomaticDownloads(ctx context.Context, ids []int64) error
+	RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error)
 	GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error)
 	UpdateDownload(ctx context.Context, item *DownloadQueue) error
 	ListDownloads(ctx context.Context, status *DownloadStatus) ([]DownloadQueue, error)

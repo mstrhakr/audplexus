@@ -63,6 +63,7 @@
         if (!response.ok) {
             var error = new Error(result.error || 'Request failed');
             error.status = response.status;
+            error.restored = result.restored;
             throw error;
         }
         return result;
@@ -135,6 +136,7 @@
             window.location.assign('/library?' + filterQuery());
         } catch (error) {
             window.alert(error.message);
+            if (error.restored) window.location.assign('/library?' + filterQuery());
         } finally {
             setBusy(false);
         }

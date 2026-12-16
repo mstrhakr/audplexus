@@ -62,7 +62,7 @@ func (s *StubDB) EnqueueDownload(ctx context.Context, i *DownloadQueue) error { 
 func (s *StubDB) EnqueueAutomaticDownload(ctx context.Context, i *DownloadQueue) (bool, error) { return false, nil }
 func (s *StubDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error) { return nil, nil }
 func (s *StubDB) FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error) { return 0, nil }
-func (s *StubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error { return nil }
+func (s *StubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
 func (s *StubDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
 	return nil, nil
 }

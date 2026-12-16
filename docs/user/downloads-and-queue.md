@@ -16,7 +16,9 @@ checkbox to select the current page; you can then select all matching books
 across pages. Use the automatic-download filter to find excluded books and
 **Include in auto-download** to restore them.
 Individual include/exclude buttons remain available while a book is queued or
-being processed.
+being processed. When the current auto-queue setting is enabled, including
+previously excluded eligible books queues those books immediately. It does not
+queue other unselected or already-included books.
 
 Excluding books pauses their waiting download jobs for up to five minutes while
 you choose whether to remove or keep those jobs. Jobs already active continue;

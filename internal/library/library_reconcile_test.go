@@ -604,7 +604,7 @@ type reconcileMockDB struct {
 func (m *reconcileMockDB) EnqueueAutomaticDownload(ctx context.Context, item *database.DownloadQueue) (bool, error) { return false, nil }
 func (m *reconcileMockDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*database.ExclusionPreview, error) { return nil, nil }
 func (m *reconcileMockDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) { return 0, nil }
-func (m *reconcileMockDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error { return nil }
+func (m *reconcileMockDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
 
 func (m *reconcileMockDB) ListBooks(ctx context.Context, filter database.BookFilter) ([]database.Book, int, error) {
 	if m.books == nil {

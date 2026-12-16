@@ -111,6 +111,87 @@ func TestExclusionAllMatchingAndRestore(t *testing.T) {
 	}
 }
 
+func TestRestoreQueuesOnlyPreviouslyExcludedBooksWhenAutoQueueEnabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("auto_queue=%v", enabled), func(t *testing.T) {
+			db := newWebTestDB(t)
+			ctx := context.Background()
+			excluded := &database.Book{ASIN: "RESTORE_EXCLUDED", Title: "Excluded", Status: database.BookStatusNew}
+			included := &database.Book{ASIN: "RESTORE_INCLUDED", Title: "Included", Status: database.BookStatusNew}
+			for _, book := range []*database.Book{excluded, included} {
+				if err := db.UpsertBook(ctx, book); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.PrepareDownloadExclusion(ctx, []int64{excluded.ID}, "restore", time.Now().Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.FinishDownloadExclusion(ctx, "restore", true, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, fmt.Sprint(enabled)); err != nil {
+				t.Fatal(err)
+			}
+			manager := library.NewDownloadManager(db, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+			server := &Server{db: db, downloads: manager}
+			router := gin.New()
+			router.POST("/restore", server.handleRestoreAutomaticDownloads)
+			body := fmt.Sprintf(`{"ids":[%d,%d]}`, excluded.ID, included.ID)
+			req := httptest.NewRequest(http.MethodPost, "/restore", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("restore = %d: %s", rec.Code, rec.Body.String())
+			}
+			items, err := db.ListDownloads(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enabled && (len(items) != 1 || items[0].BookID != excluded.ID) {
+				t.Fatalf("queued items = %+v, want only restored book", items)
+			}
+			if !enabled && len(items) != 0 {
+				t.Fatalf("queued items with auto-queue disabled = %+v", items)
+			}
+		})
+	}
+}
+
+func TestRestoreReportsQueueFailuresAfterInclusion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	ctx := context.Background()
+	book := &database.Book{ASIN: "RESTORE_FAILURE", Title: "Failure", Status: database.BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "restore-failure", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "restore-failure", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, "true"); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db}
+	router := gin.New()
+	router.POST("/restore", server.handleRestoreAutomaticDownloads)
+	req := httptest.NewRequest(http.MethodPost, "/restore", strings.NewReader(fmt.Sprintf(`{"ids":[%d]}`, book.ID)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"restored":1`) {
+		t.Fatalf("restore = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := db.GetBook(ctx, book.ID)
+	if err != nil || got.ExcludeAutoDownload {
+		t.Fatalf("book not included after queue failure: %+v, %v", got, err)
+	}
+}
+
 func TestExclusionActionVisibleWhileBookIsQueuedOrActive(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, status := range []database.BookStatus{database.BookStatusQueued, database.BookStatusDownloading, database.BookStatusProcessing} {

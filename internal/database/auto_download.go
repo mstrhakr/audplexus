@@ -315,43 +315,71 @@ func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remo
 	return removed, nil
 }
 
-func (s *SQLiteDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error {
+func (s *SQLiteDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) {
 	return s.autoDownloadStore().restore(ctx, ids)
 }
-func (p *PostgresDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) error {
+func (p *PostgresDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) {
 	return p.autoDownloadStore().restore(ctx, ids)
 }
 
-func (s autoDownloadStore) restore(ctx context.Context, ids []int64) error {
+func (s autoDownloadStore) restore(ctx context.Context, ids []int64) ([]int64, error) {
 	ids, err := exclusionIDs(ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin restore automatic downloads: %w", err)
+		return nil, fmt.Errorf("begin restore automatic downloads: %w", err)
 	}
 	defer tx.Rollback()
+	var restored []int64
 	for start := 0; start < len(ids); start += exclusionBatchSize {
 		end := min(start+exclusionBatchSize, len(ids))
 		placeholders, args := idBatch(ids[start:end])
 		if err := s.lockBooks(ctx, tx, `id IN (`+placeholders+`)`, args...); err != nil {
-			return fmt.Errorf("lock restored books: %w", err)
+			return nil, fmt.Errorf("lock restored books: %w", err)
+		}
+		rows, err := tx.QueryContext(ctx, s.query(`SELECT id, exclude_auto_download, exclusion_hold_until FROM books WHERE id IN (`+placeholders+`) ORDER BY id`), args...)
+		if err != nil {
+			return nil, fmt.Errorf("find excluded books: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var excluded bool
+			var holdUntil int64
+			if err := rows.Scan(&id, &excluded, &holdUntil); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan excluded book: %w", err)
+			}
+			if holdUntil > time.Now().Unix() {
+				rows.Close()
+				return nil, ErrExclusionHoldUnavailable
+			}
+			if excluded {
+				restored = append(restored, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read excluded books: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close excluded books: %w", err)
 		}
 		result, err := tx.ExecContext(ctx, s.query(`UPDATE books SET exclude_auto_download = FALSE WHERE id IN (`+placeholders+`)`), args...)
 		if err != nil {
-			return fmt.Errorf("restore selected books: %w", err)
+			return nil, fmt.Errorf("restore selected books: %w", err)
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return fmt.Errorf("check restored books: %w", err)
+			return nil, fmt.Errorf("check restored books: %w", err)
 		}
 		if n != int64(end-start) {
-			return fmt.Errorf("some selected books no longer exist")
+			return nil, fmt.Errorf("some selected books no longer exist")
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit restored books: %w", err)
+		return nil, fmt.Errorf("commit restored books: %w", err)
 	}
-	return nil
+	return restored, nil
 }

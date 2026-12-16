@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/mstrhakr/audplexus/internal/database"
+	"github.com/mstrhakr/audplexus/internal/library"
 )
 
 const exclusionHoldDuration = 5 * time.Minute
@@ -179,10 +180,45 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		}
 		return
 	}
-	if err := s.db.RestoreAutomaticDownloads(c.Request.Context(), ids); err != nil {
+	restored, err := s.db.RestoreAutomaticDownloads(c.Request.Context(), ids)
+	if err != nil {
+		if errors.Is(err, database.ErrExclusionHoldUnavailable) {
+			c.JSON(http.StatusConflict, gin.H{"error": "some books are being edited; try again after the confirmation finishes"})
+			return
+		}
 		webLog.Error().Err(err).Msg("failed to restore automatic downloads")
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not restore automatic downloads"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"restored": len(ids)})
+	queued, failed := 0, 0
+	if len(restored) > 0 && s.settingBool(c.Request.Context(), library.SettingKeyAutoQueueNewBooks, false) {
+		for _, id := range restored {
+			book, err := s.db.GetBook(c.Request.Context(), id)
+			if err != nil || book == nil {
+				webLog.Error().Err(err).Int64("book_id", id).Msg("failed to load restored book for automatic queueing")
+				failed++
+				continue
+			}
+			if s.downloads == nil {
+				webLog.Error().Int64("book_id", id).Msg("download manager unavailable for restored book")
+				failed++
+				continue
+			}
+			added, err := s.downloads.QueueAutomaticBook(c.Request.Context(), book.ID, book.ASIN, 0)
+			if err != nil {
+				webLog.Error().Err(err).Int64("book_id", id).Msg("failed to queue restored book")
+				failed++
+			} else if added {
+				queued++
+			}
+		}
+	}
+	if failed > 0 {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":    "books were included, but some could not be queued; use Queue New to retry",
+			"restored": len(restored), "queued": queued, "failed": failed,
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"restored": len(restored), "queued": queued})
 }

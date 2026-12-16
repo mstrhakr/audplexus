@@ -40,7 +40,7 @@ func TestExclusionPersistsAndOnlyBlocksAutomaticQueueing(t *testing.T) {
 	if err := db.EnqueueDownload(ctx, item); err != nil {
 		t.Fatalf("manual enqueue: %v", err)
 	}
-	if err := db.RestoreAutomaticDownloads(ctx, []int64{book.ID}); err != nil {
+	if _, err := db.RestoreAutomaticDownloads(ctx, []int64{book.ID}); err != nil {
 		t.Fatal(err)
 	}
 	book, err = db.GetBook(ctx, book.ID)
@@ -380,6 +380,15 @@ func testExclusionReviewQueueBehavior(t *testing.T, db Database) {
 		t.Fatal(err)
 	}
 	if _, err := db.FinishDownloadExclusion(ctx, "review-excluded", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{excluded.ID}, "review-restore-hold", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RestoreAutomaticDownloads(ctx, []int64{excluded.ID}); !errors.Is(err, ErrExclusionHoldUnavailable) {
+		t.Fatalf("restore during hold = %v", err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "review-restore-hold", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.PrepareDownloadExclusion(ctx, []int64{blocked.ID}, "review-retry-hold", time.Now().Add(time.Minute)); err != nil {
