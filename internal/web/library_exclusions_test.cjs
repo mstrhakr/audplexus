@@ -102,3 +102,14 @@ test('all-matching selection is cleared when filters change', () => {
     page.swap(page.request());
     assert.equal(page.elements.get('selection-count').textContent, '0 books selected on this page');
 });
+
+test('a replaced library row updates the selection count and bulk actions', () => {
+    const page = library();
+    page.box.checked = true;
+    page.fire('document', 'change', page.box);
+    assert.equal(page.elements.get('exclude-selected').disabled, false);
+    page.box.checked = false;
+    page.fire('body', 'htmx:afterSwap', null, {target: {id: 'book-row-1'}});
+    assert.equal(page.elements.get('selection-count').textContent, '0 books selected on this page');
+    assert.equal(page.elements.get('exclude-selected').disabled, true);
+});

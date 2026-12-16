@@ -44,3 +44,7 @@ jobs:
         working-directory: audplexus
         run: go test -short ./...
 
+      - name: Run library UI tests
+        working-directory: audplexus
+        run: node --test internal/web/library_exclusions_test.cjs
+

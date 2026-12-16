@@ -192,6 +192,9 @@
             filtersPending = filterQuery() !== renderedFilters;
             allMatching = false;
             updateSelection();
+        } else if (event.detail.target.id.startsWith('book-row-')) {
+            allMatching = false;
+            updateSelection();
         }
     });
     document.body.addEventListener('htmx:beforeRequest', function (event) {
