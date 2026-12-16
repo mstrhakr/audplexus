@@ -2,7 +2,7 @@ name: Deploy Diagnostic Worker
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main, master ]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/deploy-diagnostic-worker.yml"
@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     defaults:
       run:
