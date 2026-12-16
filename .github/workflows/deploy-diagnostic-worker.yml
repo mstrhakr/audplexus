@@ -2,7 +2,7 @@ name: Deploy Diagnostic Worker
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main, master ]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/deploy-diagnostic-worker.yml"

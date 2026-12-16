@@ -93,6 +93,20 @@ jobs:
           cache-to: type=gha,mode=max
           platforms: linux/amd64
 
+  gate:
+    name: CI gate
+    if: always()
+    needs:
+      - tests
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require tests and image build
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: test "$TESTS_RESULT" = success && test "$BUILD_RESULT" = success
+
   publish:
     needs:
       - tests

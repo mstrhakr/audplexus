@@ -44,3 +44,7 @@ jobs:
         working-directory: audplexus
         run: go test -short ./...
 
+      - name: Test GitHub setup safeguards
+        working-directory: audplexus
+        run: node --test scripts/setup-github.test.mjs
+
