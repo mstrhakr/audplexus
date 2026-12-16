@@ -40,6 +40,10 @@ jobs:
           go-version-file: audplexus/go.mod
           cache-dependency-path: audplexus/go.sum
 
+      - name: Test GitHub setup safeguards
+        working-directory: audplexus
+        run: node --test scripts/setup-github.test.mjs
+
       - name: Run tests
         working-directory: audplexus
         run: go test -short ./...
