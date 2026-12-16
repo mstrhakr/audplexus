@@ -96,6 +96,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
+    permissions: {}
     needs:
       - tests
       - build

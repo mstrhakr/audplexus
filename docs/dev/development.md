@@ -125,9 +125,9 @@ The release process is defined in the repo scripts and CI, and should not be edi
 
 ### GitHub branch settings
 
-The default branch is managed through pull requests with squash merges. After
-the default branch has been renamed to `main` and its `CI gate` check has
-passed, an administrator can inspect the proposed GitHub settings with
+The default branch is managed through pull requests with squash merges. First,
+review and merge the CI gate, verify it succeeds, then rename the default branch
+to `main`. An administrator can inspect the proposed GitHub settings with
 `node scripts/setup-github.mjs`. Add `--apply` to apply them. The script refuses
 to replace an existing `Protected main` ruleset; inspect existing rules before
 making changes. The gate requires tests and a Docker build, not a human approval.
