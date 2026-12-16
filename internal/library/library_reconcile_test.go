@@ -627,6 +627,9 @@ func (m *reconcileMockDB) UpsertBook(ctx context.Context, book *database.Book) e
 	m.upserted = &copyBook
 	return nil
 }
+func (m *reconcileMockDB) UpsertBookFromSync(ctx context.Context, book *database.Book, status *database.BookStatus) error {
+	return m.UpsertBook(ctx, book)
+}
 func (m *reconcileMockDB) CountBooksByStatus(ctx context.Context) (map[database.BookStatus]int, error) {
 	return nil, nil
 }

@@ -403,6 +403,64 @@ func TestSQLiteExclusionReviewQueueBehavior(t *testing.T) {
 	testExclusionReviewQueueBehavior(t, newTestSQLite(t))
 }
 
+func testSyncUpsertPreservesConcurrentQueueChanges(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	book := &Book{ASIN: "REVIEW_SYNC_STATUS", Title: "Original", Status: BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteBook(context.Background(), book.ID) })
+	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := db.GetBook(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := stale.Status
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "sync-status", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "sync-status", true, true); err != nil {
+		t.Fatal(err)
+	}
+	stale.Title = "Updated metadata"
+	if err := db.UpsertBookFromSync(ctx, stale, &observed); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetBook(ctx, book.ID)
+	if err != nil || got.Status != BookStatusNew || got.Title != stale.Title {
+		t.Fatalf("sync after cancellation = %+v, %v", got, err)
+	}
+
+	stale = got
+	observed = stale.Status
+	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertBookFromSync(ctx, stale, &observed); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.GetBook(ctx, book.ID)
+	if err != nil || got.Status != BookStatusQueued {
+		t.Fatalf("sync after enqueue = %+v, %v", got, err)
+	}
+
+	fresh := &Book{ASIN: book.ASIN, Title: "Concurrent discovery", Status: BookStatusNew}
+	if err := db.UpsertBookFromSync(ctx, fresh, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.GetBook(ctx, book.ID)
+	if err != nil || got.Status != BookStatusQueued {
+		t.Fatalf("concurrent discovery = %+v, %v", got, err)
+	}
+}
+
+func TestSQLiteSyncUpsertPreservesConcurrentQueueChanges(t *testing.T) {
+	testSyncUpsertPreservesConcurrentQueueChanges(t, newTestSQLite(t))
+}
+
 func TestManualEnqueueRollsBackWhenBookStatusUpdateFails(t *testing.T) {
 	db := newTestSQLite(t)
 	ctx := context.Background()

@@ -164,13 +164,35 @@ func (s *SQLiteDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int, 
 }
 
 func (s *SQLiteDB) UpsertBook(ctx context.Context, book *Book) error {
+	return s.upsertBook(ctx, book, false, nil)
+}
+
+func (s *SQLiteDB) UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error {
+	return s.upsertBook(ctx, book, true, observedStatus)
+}
+
+func (s *SQLiteDB) upsertBook(ctx context.Context, book *Book, fromSync bool, observedStatus *BookStatus) error {
 	now := time.Now()
 	book.UpdatedAt = now
 	if book.CreatedAt.IsZero() {
 		book.CreatedAt = now
 	}
 
-	result, err := s.db.ExecContext(ctx,
+	stateUpdate := `status=excluded.status, unavailable_reason=excluded.unavailable_reason,
+		    file_path=excluded.file_path, file_size=excluded.file_size`
+	args := []interface{}{
+		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
+		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
+		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
+		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt,
+	}
+	if fromSync {
+		stateUpdate = `status=CASE WHEN books.status = ? THEN excluded.status ELSE books.status END,
+		    unavailable_reason=CASE WHEN books.status = ? THEN excluded.unavailable_reason ELSE books.unavailable_reason END,
+		    file_path=books.file_path, file_size=books.file_size`
+		args = append(args, observedStatus, observedStatus)
+	}
+	result, err := s.db.ExecContext(ctx, fmt.Sprintf(
 		`INSERT INTO books (asin, title, author, author_asin, narrator, publisher, description,
 		                    duration, series, series_position, cover_url, purchase_date, release_date,
 		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at)
@@ -180,12 +202,7 @@ func (s *SQLiteDB) UpsertBook(ctx context.Context, book *Book) error {
 		    narrator=excluded.narrator, publisher=excluded.publisher, description=excluded.description,
 		    duration=excluded.duration, series=excluded.series, series_position=excluded.series_position,
 		    cover_url=excluded.cover_url, purchase_date=excluded.purchase_date, release_date=excluded.release_date,
-		    drm_type=excluded.drm_type, status=excluded.status, unavailable_reason=excluded.unavailable_reason,
-		    file_path=excluded.file_path, file_size=excluded.file_size, updated_at=excluded.updated_at`,
-		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
-		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
-		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
-		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt)
+		    drm_type=excluded.drm_type, %s, updated_at=excluded.updated_at`, stateUpdate), args...)
 	if err != nil {
 		return fmt.Errorf("upsert book: %w", err)
 	}

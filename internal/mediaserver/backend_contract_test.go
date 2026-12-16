@@ -95,6 +95,7 @@ func (s *settingsOnlyStubDB) CountBooksByStatus(ctx context.Context) (map[databa
 	return nil, nil
 }
 func (s *settingsOnlyStubDB) UpsertBook(ctx context.Context, b *database.Book) error { return nil }
+func (s *settingsOnlyStubDB) UpsertBookFromSync(ctx context.Context, b *database.Book, status *database.BookStatus) error { return nil }
 func (s *settingsOnlyStubDB) UpdateBookStatus(ctx context.Context, id int64, status database.BookStatus) error {
 	return nil
 }

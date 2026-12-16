@@ -162,13 +162,35 @@ func (p *PostgresDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int
 }
 
 func (p *PostgresDB) UpsertBook(ctx context.Context, book *Book) error {
+	return p.upsertBook(ctx, book, false, nil)
+}
+
+func (p *PostgresDB) UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error {
+	return p.upsertBook(ctx, book, true, observedStatus)
+}
+
+func (p *PostgresDB) upsertBook(ctx context.Context, book *Book, fromSync bool, observedStatus *BookStatus) error {
 	now := time.Now()
 	book.UpdatedAt = now
 	if book.CreatedAt.IsZero() {
 		book.CreatedAt = now
 	}
 
-	err := p.db.QueryRowContext(ctx,
+	stateUpdate := `status=EXCLUDED.status, unavailable_reason=EXCLUDED.unavailable_reason,
+		    file_path=EXCLUDED.file_path, file_size=EXCLUDED.file_size`
+	args := []interface{}{
+		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
+		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
+		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
+		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt,
+	}
+	if fromSync {
+		stateUpdate = `status=CASE WHEN books.status = $21 THEN EXCLUDED.status ELSE books.status END,
+		    unavailable_reason=CASE WHEN books.status = $21 THEN EXCLUDED.unavailable_reason ELSE books.unavailable_reason END,
+		    file_path=books.file_path, file_size=books.file_size`
+		args = append(args, observedStatus)
+	}
+	err := p.db.QueryRowContext(ctx, fmt.Sprintf(
 		`INSERT INTO books (asin, title, author, author_asin, narrator, publisher, description,
 		                    duration, series, series_position, cover_url, purchase_date, release_date,
 		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at)
@@ -178,13 +200,8 @@ func (p *PostgresDB) UpsertBook(ctx context.Context, book *Book) error {
 		    narrator=EXCLUDED.narrator, publisher=EXCLUDED.publisher, description=EXCLUDED.description,
 		    duration=EXCLUDED.duration, series=EXCLUDED.series, series_position=EXCLUDED.series_position,
 		    cover_url=EXCLUDED.cover_url, purchase_date=EXCLUDED.purchase_date, release_date=EXCLUDED.release_date,
-		    drm_type=EXCLUDED.drm_type, status=EXCLUDED.status, unavailable_reason=EXCLUDED.unavailable_reason,
-		    file_path=EXCLUDED.file_path, file_size=EXCLUDED.file_size, updated_at=EXCLUDED.updated_at
-		 RETURNING id`,
-		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
-		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
-		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
-		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt).Scan(&book.ID)
+		    drm_type=EXCLUDED.drm_type, %s, updated_at=EXCLUDED.updated_at
+		 RETURNING id`, stateUpdate), args...).Scan(&book.ID)
 	if err != nil {
 		return fmt.Errorf("upsert book: %w", err)
 	}

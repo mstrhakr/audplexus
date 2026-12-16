@@ -53,6 +53,7 @@ func (s *StubDB) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, erro
 }
 func (s *StubDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int, error) { return nil, nil }
 func (s *StubDB) UpsertBook(ctx context.Context, b *Book) error                       { return nil }
+func (s *StubDB) UpsertBookFromSync(ctx context.Context, b *Book, status *BookStatus) error { return nil }
 func (s *StubDB) UpdateBookStatus(ctx context.Context, id int64, st BookStatus) error { return nil }
 func (s *StubDB) DeleteBook(ctx context.Context, id int64) error { return nil }
 

@@ -118,6 +118,22 @@ func TestPostgresExclusionReviewQueueBehavior(t *testing.T) {
 	testExclusionReviewQueueBehavior(t, db)
 }
 
+func TestPostgresSyncUpsertPreservesConcurrentQueueChanges(t *testing.T) {
+	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("AUDPLEXUS_TEST_POSTGRES_DSN is not set")
+	}
+	db, err := NewPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	testSyncUpsertPreservesConcurrentQueueChanges(t, db)
+}
+
 func TestPostgresRetryLocksBookBeforeEnqueue(t *testing.T) {
 	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
 	if dsn == "" {

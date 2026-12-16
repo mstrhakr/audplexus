@@ -23,6 +23,9 @@ type Database interface {
 	// filter tabs so we don't fire 7 LIMIT-1 counts per page render.
 	CountBooksByStatus(ctx context.Context) (map[BookStatus]int, error)
 	UpsertBook(ctx context.Context, book *Book) error
+	// UpsertBookFromSync updates local state only if the observed status is still current.
+	// A nil observed status means sync did not find an existing book.
+	UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error
 	UpdateBookStatus(ctx context.Context, id int64, status BookStatus) error
 	DeleteBook(ctx context.Context, id int64) error
 
