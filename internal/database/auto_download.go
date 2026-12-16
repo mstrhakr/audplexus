@@ -102,7 +102,7 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 	}
 	defer tx.Rollback()
 
-	query := `SELECT exclude_auto_download, status, exclusion_hold_until FROM books WHERE id = ?`
+	query := `SELECT exclude_auto_download, status, exclusion_hold_until, exclusion_hold_token FROM books WHERE id = ?`
 	args := []interface{}{item.BookID}
 	if automatic {
 		query += ` AND asin = ?`
@@ -114,25 +114,41 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 	var excluded bool
 	var status BookStatus
 	var holdUntil int64
-	if err := tx.QueryRowContext(ctx, s.query(query), args...).Scan(&excluded, &status, &holdUntil); err != nil {
+	var holdToken string
+	if err := tx.QueryRowContext(ctx, s.query(query), args...).Scan(&excluded, &status, &holdUntil, &holdToken); err != nil {
 		return false, fmt.Errorf("load book for enqueue: %w", err)
 	}
-	if automatic && (excluded || status != BookStatusNew || holdUntil > time.Now().Unix()) {
+	if automatic && (excluded || status != BookStatusNew) {
 		return false, nil
 	}
 	if automatic || strings.TrimSpace(string(item.Status)) == "" {
 		item.Status = DownloadStatusPending
 	}
 	now := time.Now()
+	deferredToken := ""
+	if automatic && holdUntil > now.Unix() {
+		deferredToken = holdToken
+	}
 	item.CreatedAt = now
 	item.UpdatedAt = now
 	err = tx.QueryRowContext(ctx, s.query(
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at, exclusion_hold_token)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
 		 RETURNING id`),
-		item.BookID, item.ASIN, item.Priority, item.Status, now, now).Scan(&item.ID)
+		item.BookID, item.ASIN, item.Priority, item.Status, now, now, deferredToken).Scan(&item.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if !automatic && item.Status == DownloadStatusPending {
+			preserved, err := s.preserveDeferredManual(ctx, tx, item.BookID, item.ASIN, item.Priority)
+			if err != nil {
+				return false, fmt.Errorf("preserve manual download: %w", err)
+			}
+			if preserved {
+				if err := tx.Commit(); err != nil {
+					return false, fmt.Errorf("commit manual override: %w", err)
+				}
+			}
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -148,6 +164,19 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 		return false, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return true, nil
+}
+
+func (s autoDownloadStore) preserveDeferredManual(ctx context.Context, tx *sql.Tx, bookID int64, asin string, priority int) (bool, error) {
+	result, err := tx.ExecContext(ctx, s.query(
+		`UPDATE download_queue SET exclusion_hold_token = '',
+		 priority = CASE WHEN priority < ? THEN ? ELSE priority END
+		 WHERE book_id = ? AND asin = ? AND status = 'pending' AND exclusion_hold_token <> ''`),
+		priority, priority, bookID, asin)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQLiteDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*ExclusionPreview, error) {
@@ -193,6 +222,11 @@ func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token strin
 		}
 		if n != int64(end-start) {
 			return nil, ErrExclusionHoldUnavailable
+		}
+		if _, err := tx.ExecContext(ctx, s.query(
+			`UPDATE download_queue SET exclusion_hold_token = ''
+			 WHERE status = 'pending' AND book_id IN (`+placeholders+`) AND exclusion_hold_token <> ''`), bookArgs...); err != nil {
+			return nil, fmt.Errorf("release expired deferred downloads: %w", err)
 		}
 	}
 	preview := &ExclusionPreview{Selected: len(ids), Active: []string{}}
@@ -267,11 +301,12 @@ func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remo
 		return 0, ErrExclusionHoldUnavailable
 	}
 	removed := 0
-	if apply && remove {
+	if apply {
 		rows, err := tx.QueryContext(ctx, s.query(
 			`UPDATE download_queue SET status = 'cancelled', updated_at = ?
 			 WHERE status = 'pending' AND book_id IN (SELECT id FROM books WHERE exclusion_hold_token = ?)
-			 RETURNING book_id`), time.Now(), token)
+			   AND (? OR exclusion_hold_token = ?)
+			 RETURNING book_id`), time.Now(), token, remove, token)
 		if err != nil {
 			return 0, fmt.Errorf("remove held downloads: %w", err)
 		}
@@ -303,6 +338,12 @@ func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remo
 			}
 		}
 		removed = len(ids)
+	}
+	if !apply {
+		if _, err := tx.ExecContext(ctx, s.query(
+			`UPDATE download_queue SET exclusion_hold_token = '' WHERE exclusion_hold_token = ? AND status = 'pending'`), token); err != nil {
+			return 0, fmt.Errorf("release deferred automatic downloads: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, s.query(
 		`UPDATE books SET exclude_auto_download = CASE WHEN ? THEN TRUE ELSE exclude_auto_download END,

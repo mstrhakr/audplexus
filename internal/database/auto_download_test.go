@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -142,16 +143,18 @@ func TestExclusionMigrationPreservesExistingBooksAndQueue(t *testing.T) {
 	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil {
 		t.Fatal(err)
 	}
-	down, err := migrations.ReadFile("migrations/014_book_auto_download_exclusion.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range strings.Split(string(down), ";") {
-		if strings.TrimSpace(statement) == "" {
-			continue
-		}
-		if _, err := db.db.ExecContext(ctx, statement); err != nil {
+	for _, name := range []string{"015_deferred_automatic_hold.down.sql", "014_book_auto_download_exclusion.down.sql"} {
+		down, err := migrations.ReadFile("migrations/" + name)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for _, statement := range strings.Split(string(down), ";") {
+			if strings.TrimSpace(statement) == "" {
+				continue
+			}
+			if _, err := db.db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if _, err := db.db.ExecContext(ctx, `UPDATE schema_migrations SET version = 13`); err != nil {
@@ -343,14 +346,17 @@ func testExclusionReviewQueueBehavior(t *testing.T, db Database) {
 		t.Fatal(err)
 	}
 	item := &DownloadQueue{BookID: held.ID, ASIN: held.ASIN}
-	if queued, err := db.EnqueueAutomaticDownload(ctx, item); err != nil || queued {
+	if queued, err := db.EnqueueAutomaticDownload(ctx, item); err != nil || !queued {
 		t.Fatalf("automatic enqueue during hold = %v, %v", queued, err)
+	}
+	if claimed, err := db.GetNextPendingDownload(ctx); err != nil || claimed != nil {
+		t.Fatalf("deferred download claimed during hold = %+v, %v", claimed, err)
 	}
 	if _, err := db.FinishDownloadExclusion(ctx, "review-hold", false, false); err != nil {
 		t.Fatal(err)
 	}
-	if queued, err := db.EnqueueAutomaticDownload(ctx, item); err != nil || !queued {
-		t.Fatalf("automatic enqueue after dismissal = %v, %v", queued, err)
+	if claimed, err := db.GetNextPendingDownload(ctx); err != nil || claimed == nil || claimed.BookID != held.ID {
+		t.Fatalf("deferred download after dismissal = %+v, %v", claimed, err)
 	}
 
 	active := createBook("REVIEW_REORGANIZING")
@@ -410,6 +416,138 @@ func testExclusionReviewQueueBehavior(t *testing.T, db Database) {
 
 func TestSQLiteExclusionReviewQueueBehavior(t *testing.T) {
 	testExclusionReviewQueueBehavior(t, newTestSQLite(t))
+}
+
+func testDeferredAutomaticDownloads(t *testing.T, db Database) {
+	t.Helper()
+	for _, mode := range []string{"cancel", "expiry", "keep", "remove", "manual", "retry", "expired-rehold"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			book := &Book{ASIN: "DEFERRED_" + mode, Title: mode, Status: BookStatusNew}
+			if err := db.UpsertBook(ctx, book); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.DeleteBook(context.Background(), book.ID) })
+			var failed *DownloadQueue
+			if mode == "retry" {
+				failed = &DownloadQueue{BookID: book.ID, ASIN: book.ASIN, Priority: 10, Status: DownloadStatusFailed}
+				if err := db.EnqueueDownload(ctx, failed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preview, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "deferred-hold", time.Now().Add(time.Minute))
+			if err != nil || preview.Waiting != 0 {
+				t.Fatalf("preview = %+v, %v", preview, err)
+			}
+			if queued, err := db.EnqueueAutomaticDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil || !queued {
+				t.Fatalf("defer automatic download = %v, %v", queued, err)
+			}
+			if item, err := db.GetNextPendingDownload(ctx); err != nil || item != nil {
+				t.Fatalf("claim during hold = %+v, %v", item, err)
+			}
+			switch mode {
+			case "manual":
+				err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN, Priority: 10})
+				if !errors.Is(err, ErrDownloadAlreadyQueued) {
+					t.Fatalf("manual override = %v", err)
+				}
+			case "retry":
+				if err := db.RetryDownload(ctx, failed.ID); !errors.Is(err, ErrDownloadAlreadyQueued) {
+					t.Fatalf("manual retry override = %v", err)
+				}
+			}
+			if mode == "expiry" || mode == "expired-rehold" {
+				switch store := db.(type) {
+				case *SQLiteDB:
+					_, err = store.db.ExecContext(ctx, `UPDATE books SET exclusion_hold_until = ? WHERE id = ?`, time.Now().Unix()-1, book.ID)
+				case *PostgresDB:
+					_, err = store.db.ExecContext(ctx, `UPDATE books SET exclusion_hold_until = $1 WHERE id = $2`, time.Now().Unix()-1, book.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "expired-rehold" {
+					preview, err = db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "deferred-hold", time.Now().Add(time.Minute))
+					if err != nil || preview.Waiting != 1 {
+						t.Fatalf("new preview = %+v, %v", preview, err)
+					}
+				}
+			}
+			if mode != "expiry" {
+				apply := mode != "cancel"
+				removed, err := db.FinishDownloadExclusion(ctx, "deferred-hold", apply, mode == "remove")
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantRemoved := 0
+				if mode == "keep" || mode == "remove" {
+					wantRemoved = 1
+				}
+				if removed != wantRemoved {
+					t.Fatalf("removed %d jobs, want %d", removed, wantRemoved)
+				}
+			}
+			item, err := db.GetNextPendingDownload(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantQueued := mode != "keep" && mode != "remove"
+			if (item != nil) != wantQueued {
+				t.Fatalf("claim after %s = %+v, want queued %v", mode, item, wantQueued)
+			}
+			if (mode == "manual" || mode == "retry") && item.Priority != 10 {
+				t.Fatalf("manual priority = %d, want 10", item.Priority)
+			}
+			got, err := db.GetBook(ctx, book.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !wantQueued && got.Status != BookStatusNew {
+				t.Fatalf("discarded deferred book status = %s", got.Status)
+			}
+		})
+	}
+}
+
+func TestSQLiteDeferredAutomaticDownloads(t *testing.T) {
+	testDeferredAutomaticDownloads(t, newTestSQLite(t))
+}
+
+func TestDeferredAutomaticDownloadSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deferred.db")
+	db, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	book := &Book{ASIN: "DEFERRED_RESTART", Title: "Deferred", Status: BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "restart-hold", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := db.EnqueueAutomaticDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil || !queued {
+		t.Fatalf("defer automatic download = %v, %v", queued, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.db.ExecContext(ctx, `UPDATE books SET exclusion_hold_until = ? WHERE id = ?`, time.Now().Unix()-1, book.ID); err != nil {
+		t.Fatal(err)
+	}
+	item, err := db.GetNextPendingDownload(ctx)
+	if err != nil || item == nil || item.BookID != book.ID {
+		t.Fatalf("claim deferred download after restart = %+v, %v", item, err)
+	}
 }
 
 func testSyncUpsertPreservesConcurrentQueueChanges(t *testing.T, db Database) {

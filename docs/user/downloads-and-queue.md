@@ -25,6 +25,9 @@ you choose whether to remove or keep those jobs. Jobs already active continue;
 cancel them manually if needed. If the confirmation is abandoned, waiting jobs
 resume after the hold expires. Exclusion does not stop Audible sync or prevent
 an individually requested download. **Queue New** skips excluded books.
+Automatic requests made during confirmation wait for the decision: they resume
+if you cancel or the hold expires, and are discarded if you confirm exclusion.
+An individual manual download remains allowed.
 
 ![Library queue single action](./screenshots/library-queue-book-actions-queue.png)
 ![Dashboard queue all new action](./screenshots/downloads-queue-controls-queue-all-new.png)

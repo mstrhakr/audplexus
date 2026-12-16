@@ -345,6 +345,15 @@ func (p *PostgresDB) RetryDownload(ctx context.Context, id int64) error {
 		bookID, asin, priority, DownloadStatusPending, now, now).Scan(&newID)
 	if err != nil {
 		if err == sql.ErrNoRows {
+			preserved, preserveErr := p.autoDownloadStore().preserveDeferredManual(ctx, tx, bookID, asin, priority)
+			if preserveErr != nil {
+				return fmt.Errorf("retry download: preserve manual override: %w", preserveErr)
+			}
+			if preserved {
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("retry download: commit manual override: %w", err)
+				}
+			}
 			return ErrDownloadAlreadyQueued
 		}
 		return fmt.Errorf("retry download: enqueue: %w", err)
