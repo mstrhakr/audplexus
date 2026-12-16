@@ -379,7 +379,7 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT asin, book_id, MAX(priority) as priority
 		 FROM download_queue WHERE status = ?
-		 GROUP BY asin, book_id`,
+		 GROUP BY asin, book_id ORDER BY book_id, asin`,
 		DownloadStatusFailed)
 	if err != nil {
 		return 0, fmt.Errorf("retry all: list failed: %w", err)
@@ -405,6 +405,15 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 
 	var retried int64
 	for _, e := range entries {
+		var excluded bool
+		var holdUntil int64
+		if err := tx.QueryRowContext(ctx, `SELECT exclude_auto_download, exclusion_hold_until FROM books WHERE id = ?`, e.bookID).
+			Scan(&excluded, &holdUntil); err != nil {
+			return 0, fmt.Errorf("retry all: load book %d: %w", e.bookID, err)
+		}
+		if excluded || holdUntil > time.Now().Unix() {
+			continue
+		}
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?)

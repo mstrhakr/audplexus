@@ -61,6 +61,28 @@ func (s autoDownloadStore) query(query string) string {
 	return b.String()
 }
 
+func (s autoDownloadStore) lockBooks(ctx context.Context, tx *sql.Tx, where string, args ...interface{}) error {
+	if !s.postgres {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, s.query(`SELECT id FROM books WHERE `+where+` ORDER BY id FOR UPDATE`), args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	return rows.Close()
+}
+
 func (s *SQLiteDB) autoDownloadStore() autoDownloadStore { return autoDownloadStore{db: s.db} }
 func (p *PostgresDB) autoDownloadStore() autoDownloadStore {
 	return autoDownloadStore{db: p.db, postgres: true}
@@ -80,7 +102,7 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 	}
 	defer tx.Rollback()
 
-	query := `SELECT exclude_auto_download, status FROM books WHERE id = ?`
+	query := `SELECT exclude_auto_download, status, exclusion_hold_until FROM books WHERE id = ?`
 	args := []interface{}{item.BookID}
 	if automatic {
 		query += ` AND asin = ?`
@@ -91,10 +113,11 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 	}
 	var excluded bool
 	var status BookStatus
-	if err := tx.QueryRowContext(ctx, s.query(query), args...).Scan(&excluded, &status); err != nil {
+	var holdUntil int64
+	if err := tx.QueryRowContext(ctx, s.query(query), args...).Scan(&excluded, &status, &holdUntil); err != nil {
 		return false, fmt.Errorf("load book for enqueue: %w", err)
 	}
-	if automatic && (excluded || status != BookStatusNew) {
+	if automatic && (excluded || status != BookStatusNew || holdUntil > time.Now().Unix()) {
 		return false, nil
 	}
 	if automatic || strings.TrimSpace(string(item.Status)) == "" {
@@ -152,6 +175,9 @@ func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token strin
 	for start := 0; start < len(ids); start += exclusionBatchSize {
 		end := min(start+exclusionBatchSize, len(ids))
 		placeholders, bookArgs := idBatch(ids[start:end])
+		if err := s.lockBooks(ctx, tx, `id IN (`+placeholders+`)`, bookArgs...); err != nil {
+			return nil, fmt.Errorf("lock selected books: %w", err)
+		}
 		args := []interface{}{token, expires.Unix()}
 		args = append(args, bookArgs...)
 		args = append(args, now)
@@ -172,7 +198,7 @@ func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token strin
 	preview := &ExclusionPreview{Selected: len(ids), Active: []string{}}
 	rows, err := tx.QueryContext(ctx, s.query(
 		`SELECT q.status, b.title FROM download_queue q JOIN books b ON b.id = q.book_id
-		 WHERE b.exclusion_hold_token = ? AND q.status IN ('pending', 'active')`), token)
+		 WHERE b.exclusion_hold_token = ? AND q.status IN ('pending', 'active', 'reorganizing')`), token)
 	if err != nil {
 		return nil, fmt.Errorf("inspect held downloads: %w", err)
 	}
@@ -218,6 +244,9 @@ func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remo
 		return 0, fmt.Errorf("begin exclusion completion: %w", err)
 	}
 	defer tx.Rollback()
+	if err := s.lockBooks(ctx, tx, `exclusion_hold_token = ?`, token); err != nil {
+		return 0, fmt.Errorf("lock exclusion books: %w", err)
+	}
 	locked, err := tx.ExecContext(ctx, s.query(
 		`UPDATE books SET exclusion_hold_until = exclusion_hold_until
 		 WHERE exclusion_hold_token = ? AND exclusion_hold_until > ?`), token, time.Now().Unix())
@@ -262,9 +291,14 @@ func (s autoDownloadStore) finish(ctx context.Context, token string, apply, remo
 		if err := rows.Close(); err != nil {
 			return 0, fmt.Errorf("close removed downloads: %w", err)
 		}
-		for _, id := range ids {
-			if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ? AND status = ?`),
-				BookStatusNew, time.Now(), id, BookStatusQueued); err != nil {
+		for start := 0; start < len(ids); start += exclusionBatchSize {
+			end := min(start+exclusionBatchSize, len(ids))
+			placeholders, bookArgs := idBatch(ids[start:end])
+			args := []interface{}{BookStatusNew, time.Now()}
+			args = append(args, bookArgs...)
+			args = append(args, BookStatusQueued)
+			if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id IN (`+placeholders+`) AND status = ?`),
+				args...); err != nil {
 				return 0, fmt.Errorf("reset removed book: %w", err)
 			}
 		}
@@ -301,6 +335,9 @@ func (s autoDownloadStore) restore(ctx context.Context, ids []int64) error {
 	for start := 0; start < len(ids); start += exclusionBatchSize {
 		end := min(start+exclusionBatchSize, len(ids))
 		placeholders, args := idBatch(ids[start:end])
+		if err := s.lockBooks(ctx, tx, `id IN (`+placeholders+`)`, args...); err != nil {
+			return fmt.Errorf("lock restored books: %w", err)
+		}
 		result, err := tx.ExecContext(ctx, s.query(`UPDATE books SET exclude_auto_download = FALSE WHERE id IN (`+placeholders+`)`), args...)
 		if err != nil {
 			return fmt.Errorf("restore selected books: %w", err)

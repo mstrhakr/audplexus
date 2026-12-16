@@ -325,6 +325,84 @@ func TestSQLiteExclusionManualEnqueueRace(t *testing.T) {
 	testExclusionManualEnqueueRace(t, newTestSQLite(t))
 }
 
+func testExclusionReviewQueueBehavior(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	createBook := func(asin string) *Book {
+		t.Helper()
+		book := &Book{ASIN: asin, Title: asin, Status: BookStatusNew}
+		if err := db.UpsertBook(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.DeleteBook(context.Background(), book.ID) })
+		return book
+	}
+
+	held := createBook("REVIEW_HOLD")
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{held.ID}, "review-hold", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	item := &DownloadQueue{BookID: held.ID, ASIN: held.ASIN}
+	if queued, err := db.EnqueueAutomaticDownload(ctx, item); err != nil || queued {
+		t.Fatalf("automatic enqueue during hold = %v, %v", queued, err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "review-hold", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := db.EnqueueAutomaticDownload(ctx, item); err != nil || !queued {
+		t.Fatalf("automatic enqueue after dismissal = %v, %v", queued, err)
+	}
+
+	active := createBook("REVIEW_REORGANIZING")
+	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: active.ID, ASIN: active.ASIN, Status: DownloadStatusReorganizing}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := db.PrepareDownloadExclusion(ctx, []int64{active.ID}, "review-active", time.Now().Add(time.Minute))
+	if err != nil || len(preview.Active) != 1 || preview.Active[0] != active.Title {
+		t.Fatalf("reorganizing preview = %+v, %v", preview, err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "review-active", false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	excluded := createBook("REVIEW_EXCLUDED_RETRY")
+	allowed := createBook("REVIEW_ALLOWED_RETRY")
+	blocked := createBook("REVIEW_HELD_RETRY")
+	failed := make(map[int64]*DownloadQueue)
+	for _, book := range []*Book{excluded, allowed, blocked} {
+		job := &DownloadQueue{BookID: book.ID, ASIN: book.ASIN, Status: DownloadStatusFailed}
+		if err := db.EnqueueDownload(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		failed[book.ID] = job
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{excluded.ID}, "review-excluded", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "review-excluded", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{blocked.ID}, "review-retry-hold", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.RetryAllDownloads(ctx); err != nil || count != 1 {
+		t.Fatalf("bulk retry = %d, %v; want one eligible retry", count, err)
+	}
+	if err := db.RetryDownload(ctx, failed[excluded.ID].ID); err != nil {
+		t.Fatalf("individual retry of excluded book: %v", err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "review-retry-hold", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.RetryAllDownloads(ctx); err != nil || count != 1 {
+		t.Fatalf("bulk retry after dismissal = %d, %v", count, err)
+	}
+}
+
+func TestSQLiteExclusionReviewQueueBehavior(t *testing.T) {
+	testExclusionReviewQueueBehavior(t, newTestSQLite(t))
+}
+
 func TestManualEnqueueRollsBackWhenBookStatusUpdateFails(t *testing.T) {
 	db := newTestSQLite(t)
 	ctx := context.Background()

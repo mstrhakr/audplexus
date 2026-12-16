@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -99,4 +100,88 @@ func TestPostgresExclusionManualEnqueueRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	testExclusionManualEnqueueRace(t, db)
+}
+
+func TestPostgresExclusionReviewQueueBehavior(t *testing.T) {
+	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("AUDPLEXUS_TEST_POSTGRES_DSN is not set")
+	}
+	db, err := NewPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	testExclusionReviewQueueBehavior(t, db)
+}
+
+func TestPostgresRetryLocksBookBeforeEnqueue(t *testing.T) {
+	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("AUDPLEXUS_TEST_POSTGRES_DSN is not set")
+	}
+	db, err := NewPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	book := &Book{ASIN: "REVIEW_LOCK_ORDER", Title: "Retry lock order", Status: BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteBook(context.Background(), book.ID) })
+	failed := &DownloadQueue{BookID: book.ID, ASIN: book.ASIN, Status: DownloadStatusFailed}
+	if err := db.EnqueueDownload(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM books WHERE id = $1 FOR UPDATE`, book.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	retryResult := make(chan error, 1)
+	go func() { retryResult <- db.RetryDownload(ctx, failed.ID) }()
+	for {
+		var waiting bool
+		err := db.db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+			  AND query LIKE '%books%' AND pid <> pg_backend_pid())`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("retry did not wait for the book lock")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	now := time.Now()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO download_queue
+		(book_id, asin, priority, status, created_at, updated_at) VALUES ($1, $2, 0, $3, $4, $4)`,
+		book.ID, book.ASIN, DownloadStatusPending, now); err != nil {
+		t.Fatalf("manual enqueue while holding book lock: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-retryResult; !errors.Is(err, ErrDownloadAlreadyQueued) {
+		t.Fatalf("retry after manual enqueue = %v", err)
+	}
 }
