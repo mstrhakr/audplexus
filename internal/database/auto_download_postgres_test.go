@@ -135,6 +135,17 @@ func TestPostgresSyncUpsertPreservesConcurrentQueueChanges(t *testing.T) {
 }
 
 func TestPostgresRetryLocksBookBeforeEnqueue(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		name := "single"
+		if bulk {
+			name = "bulk"
+		}
+		t.Run(name, func(t *testing.T) { testPostgresRetryLocksBookBeforeEnqueue(t, bulk) })
+	}
+}
+
+func testPostgresRetryLocksBookBeforeEnqueue(t *testing.T, bulk bool) {
+	t.Helper()
 	dsn := os.Getenv("AUDPLEXUS_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("AUDPLEXUS_TEST_POSTGRES_DSN is not set")
@@ -168,8 +179,19 @@ func TestPostgresRetryLocksBookBeforeEnqueue(t *testing.T) {
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM books WHERE id = $1 FOR UPDATE`, book.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	retryResult := make(chan error, 1)
-	go func() { retryResult <- db.RetryDownload(ctx, failed.ID) }()
+	type result struct {
+		count int64
+		err   error
+	}
+	retryResult := make(chan result, 1)
+	go func() {
+		if bulk {
+			count, err := db.RetryAllDownloads(ctx)
+			retryResult <- result{count: count, err: err}
+		} else {
+			retryResult <- result{err: db.RetryDownload(ctx, failed.ID)}
+		}
+	}()
 	for {
 		var waiting bool
 		err := db.db.QueryRowContext(ctx, `SELECT EXISTS (
@@ -197,7 +219,11 @@ func TestPostgresRetryLocksBookBeforeEnqueue(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-retryResult; !errors.Is(err, ErrDownloadAlreadyQueued) {
-		t.Fatalf("retry after manual enqueue = %v", err)
+	outcome := <-retryResult
+	if bulk && (outcome.err != nil || outcome.count != 0) {
+		t.Fatalf("bulk retry after manual enqueue = %d, %v", outcome.count, outcome.err)
+	}
+	if !bulk && !errors.Is(outcome.err, ErrDownloadAlreadyQueued) {
+		t.Fatalf("retry after manual enqueue = %v", outcome.err)
 	}
 }

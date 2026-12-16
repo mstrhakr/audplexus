@@ -191,6 +191,8 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		return
 	}
 	queued, failed := 0, 0
+	// This legacy setting queues the missing backlog; a newly-discovered-only
+	// mode must not queue books merely because they were restored.
 	var autoQueue bool
 	if len(restored) > 0 {
 		value, err := s.db.GetSetting(c.Request.Context(), library.SettingKeyAutoQueueNewBooks)
