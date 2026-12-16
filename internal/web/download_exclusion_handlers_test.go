@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,15 @@ import (
 	"github.com/mstrhakr/audplexus/internal/library"
 	"golang.org/x/net/html"
 )
+
+type restoreSettingErrorDB struct{ database.Database }
+
+func (db restoreSettingErrorDB) GetSetting(ctx context.Context, key string) (string, error) {
+	if key == library.SettingKeyAutoQueueNewBooks {
+		return "", errors.New("setting unavailable")
+	}
+	return db.Database.GetSetting(ctx, key)
+}
 
 func TestExclusionAllMatchingAndRestore(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -190,6 +200,32 @@ func TestRestoreReportsQueueFailuresAfterInclusion(t *testing.T) {
 	got, err := db.GetBook(ctx, book.ID)
 	if err != nil || got.ExcludeAutoDownload {
 		t.Fatalf("book not included after queue failure: %+v, %v", got, err)
+	}
+}
+
+func TestRestoreReportsSettingFailureAfterInclusion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	ctx := context.Background()
+	book := &database.Book{ASIN: "RESTORE_SETTING_FAILURE", Title: "Failure", Status: database.BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "restore-setting", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "restore-setting", true, false); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: restoreSettingErrorDB{db}}
+	router := gin.New()
+	router.POST("/restore", server.handleRestoreAutomaticDownloads)
+	req := httptest.NewRequest(http.MethodPost, "/restore", strings.NewReader(fmt.Sprintf(`{"ids":[%d]}`, book.ID)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"restored":1`) {
+		t.Fatalf("restore = %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

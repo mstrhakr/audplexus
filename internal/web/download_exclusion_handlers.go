@@ -191,7 +191,20 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		return
 	}
 	queued, failed := 0, 0
-	if len(restored) > 0 && s.settingBool(c.Request.Context(), library.SettingKeyAutoQueueNewBooks, false) {
+	var autoQueue bool
+	if len(restored) > 0 {
+		value, err := s.db.GetSetting(c.Request.Context(), library.SettingKeyAutoQueueNewBooks)
+		if err != nil {
+			webLog.Error().Err(err).Msg("failed to load auto-queue setting for restored books")
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error":    "books were included, but auto-queue could not be checked; use Queue New if needed",
+				"restored": len(restored),
+			})
+			return
+		}
+		autoQueue = value == "true" || value == "1"
+	}
+	if autoQueue {
 		for _, id := range restored {
 			book, err := s.db.GetBook(c.Request.Context(), id)
 			if err != nil || book == nil {
