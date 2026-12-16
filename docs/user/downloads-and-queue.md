@@ -15,6 +15,8 @@ them in the Library and choose **Exclude from auto-download**. Select the page
 checkbox to select the current page; you can then select all matching books
 across pages. Use the automatic-download filter to find excluded books and
 **Include in auto-download** to restore them.
+Individual include/exclude buttons remain available while a book is queued or
+being processed.
 
 Excluding books pauses their waiting download jobs for up to five minutes while
 you choose whether to remove or keep those jobs. Jobs already active continue;

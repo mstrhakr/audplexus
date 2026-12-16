@@ -37,7 +37,7 @@
             <input type="text" name="search" placeholder="Search title, author, narrator, ASIN…"
                    class="lib-filter"
                    hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
-                   hx-trigger="keyup changed delay:300ms"
+                   hx-trigger="input changed delay:300ms"
                    hx-include=".lib-filter"
                    value="{{$search}}">
         </div>

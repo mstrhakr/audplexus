@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mstrhakr/audplexus/internal/database"
 	"github.com/mstrhakr/audplexus/internal/library"
+	"golang.org/x/net/html"
 )
 
 func TestExclusionAllMatchingAndRestore(t *testing.T) {
@@ -110,6 +111,56 @@ func TestExclusionAllMatchingAndRestore(t *testing.T) {
 	}
 }
 
+func TestExclusionActionVisibleWhileBookIsQueuedOrActive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, status := range []database.BookStatus{database.BookStatusQueued, database.BookStatusDownloading, database.BookStatusProcessing} {
+		for _, excluded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/excluded=%v", status, excluded), func(t *testing.T) {
+				book := database.Book{ID: 1, ASIN: "ACTIVE", Title: "Active book", Status: status, ExcludeAutoDownload: excluded}
+				router := gin.New()
+				server := &Server{router: router}
+				server.setupTemplates()
+				router.GET("/row", func(c *gin.Context) {
+					c.HTML(http.StatusOK, "library_row.html", gin.H{
+						"Book": book, "BookAction": buildLibraryBookActions([]database.Book{book}, false)[book.ID],
+					})
+				})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/row", nil))
+				root, err := html.Parse(strings.NewReader(rec.Body.String()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				action := "exclude-auto-download"
+				if excluded {
+					action = "restore-auto-download"
+				}
+				var visible bool
+				var walk func(*html.Node, bool)
+				walk = func(node *html.Node, hidden bool) {
+					var isAction bool
+					for _, attr := range node.Attr {
+						if attr.Key == "class" {
+							for _, class := range strings.Fields(attr.Val) {
+								hidden = hidden || class == "is-hidden"
+								isAction = isAction || class == action
+							}
+						}
+					}
+					visible = visible || (isAction && !hidden)
+					for child := node.FirstChild; child != nil; child = child.NextSibling {
+						walk(child, hidden)
+					}
+				}
+				walk(root, false)
+				if !visible {
+					t.Fatalf("%s action is missing or hidden", action)
+				}
+			})
+		}
+	}
+}
+
 func TestDeleteMediaRespectsAutomaticDownloadExclusion(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, excluded := range []bool{false, true} {
@@ -128,6 +179,7 @@ func TestDeleteMediaRespectsAutomaticDownloadExclusion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+
 			if err := db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, "true"); err != nil {
 				t.Fatal(err)
 			}

@@ -6,6 +6,8 @@
     var busy = false;
     var filtersPending = false;
     var dialog = document.getElementById('exclusion-dialog');
+    var renderedFilters = filterQuery();
+    var requestFilters = new WeakMap();
 
     function checkboxes() {
         return Array.from(document.querySelectorAll('.select-library-book'));
@@ -151,7 +153,8 @@
 
     function invalidateSelection(event) {
         if (!event.target.classList.contains('lib-filter')) return;
-        filtersPending = true;
+        filtersPending = filterQuery() !== renderedFilters;
+        if (!filtersPending) return;
         allMatching = false;
         checkboxes().forEach(function (box) { box.checked = false; });
         updateSelection();
@@ -185,9 +188,15 @@
     });
     document.body.addEventListener('htmx:afterSwap', function (event) {
         if (event.detail.target.id === 'book-table') {
-            filtersPending = false;
+            renderedFilters = requestFilters.get(event.detail.xhr);
+            filtersPending = filterQuery() !== renderedFilters;
             allMatching = false;
             updateSelection();
+        }
+    });
+    document.body.addEventListener('htmx:beforeRequest', function (event) {
+        if (event.detail.target && event.detail.target.id === 'book-table') {
+            requestFilters.set(event.detail.xhr, filterQuery());
         }
     });
     document.body.addEventListener('htmx:responseError', function (event) {
