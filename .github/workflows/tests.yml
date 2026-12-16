@@ -21,6 +21,20 @@ jobs:
   test:
     name: Run tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: audplexus_test
+          POSTGRES_PASSWORD: audplexus_test
+          POSTGRES_DB: audplexus_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audplexus_test -d audplexus_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout audplexus
@@ -46,6 +60,8 @@ jobs:
 
       - name: Run tests
         working-directory: audplexus
+        env:
+          AUDPLEXUS_TEST_POSTGRES_DSN: postgres://audplexus_test:audplexus_test@127.0.0.1:5432/audplexus_test?sslmode=disable
         run: go test -short ./...
 
       - name: Run library UI tests
