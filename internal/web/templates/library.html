@@ -54,6 +54,9 @@
             <option value="complete" {{if eq $active "complete"}}selected{{end}}>Complete</option>
             <option value="failed" {{if eq $active "failed"}}selected{{end}}>Failed</option>
             <option value="unavailable" {{if eq $active "unavailable"}}selected{{end}}>Unavailable</option>
+            {{if and $active (not (or (eq $active "available") (eq $active "new") (eq $active "queued") (eq $active "downloading") (eq $active "complete") (eq $active "failed") (eq $active "unavailable")))}}
+            <option value="{{$active}}" selected>{{$active}}</option>
+            {{end}}
         </select>
         <select name="on_disk" aria-label="Filter by disk presence"
                 class="lib-filter"
@@ -80,10 +83,13 @@
                 hx-trigger="change"
                 hx-include=".lib-filter">
             <option value="" {{if eq $.AccountFilter ""}}selected{{end}}>All accounts</option>
+            {{if $.AccountFilterMissing}}<option value="{{$.AccountFilter}}" selected>Unavailable account</option>{{end}}
             {{range .AccountFilters}}
             <option value="{{.ID}}" {{if eq $.AccountFilter .ID}}selected{{end}}>{{.DisplayName}}</option>
             {{end}}
         </select>
+        {{else if .AccountFilter}}
+        <input type="hidden" name="account" value="{{.AccountFilter}}" class="lib-filter">
         {{end}}
         {{range .PresenceFilters}}
         <select name="presence_{{.ID}}" aria-label="Filter by presence in {{.DisplayName}}"
@@ -95,6 +101,9 @@
             <option value="in" {{if eq .State "in"}}selected{{end}}>In {{.DisplayName}}</option>
             <option value="out" {{if eq .State "out"}}selected{{end}}>Missing from {{.DisplayName}}</option>
         </select>
+        {{end}}
+        {{range $id, $state := .HiddenPresenceFilters}}
+        <input type="hidden" name="presence_{{$id}}" value="{{$state}}" class="lib-filter">
         {{end}}
         <select name="sort" aria-label="Sort by"
                 class="lib-filter"

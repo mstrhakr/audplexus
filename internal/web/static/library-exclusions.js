@@ -6,7 +6,7 @@
     var busy = false;
     var filtersPending = false;
     var dialog = document.getElementById('exclusion-dialog');
-    var renderedFilters = filterQuery();
+    var renderedFilters = controlQuery();
     var requestFilters = new WeakMap();
 
     function checkboxes() {
@@ -35,12 +35,23 @@
         document.getElementById('restore-selected').disabled = filtersPending || selected === 0;
     }
 
-    function filterQuery() {
+    function controlQuery() {
         var query = new URLSearchParams();
         document.querySelectorAll('.lib-filter').forEach(function (element) {
             if (element.name && element.value) query.set(element.name, element.value);
         });
         return query.toString();
+    }
+
+    function filterQuery() {
+        return document.getElementById('library-selection').dataset.filterQuery || '';
+    }
+
+    function libraryURL() {
+        var root = document.getElementById('library-selection');
+        var query = new URLSearchParams(filterQuery());
+        if (root.dataset.page) query.set('page', root.dataset.page);
+        return '/library?' + query.toString();
     }
 
     function selectedBooks(id) {
@@ -113,12 +124,13 @@
             });
             holdToken = '';
             dialog.close();
-            if (apply) window.location.assign('/library?' + filterQuery());
+            if (apply) window.location.assign(libraryURL());
         } catch (error) {
-            if (error.status === 409) {
+            if (!apply || error.status === 409) {
                 holdToken = '';
                 dialog.close();
-                window.alert(error.message);
+                window.alert(error.message + (!apply && error.status !== 409
+                    ? ' Waiting jobs will resume when the hold expires.' : ''));
                 return;
             }
             document.getElementById('exclusion-error').textContent = error.message +
@@ -133,10 +145,10 @@
         setBusy(true);
         try {
             await post('/api/library/exclusions/restore?' + filterQuery(), selectedBooks(id));
-            window.location.assign('/library?' + filterQuery());
+            window.location.assign(libraryURL());
         } catch (error) {
             window.alert(error.message);
-            if (error.restored) window.location.assign('/library?' + filterQuery());
+            if (error.restored) window.location.assign(libraryURL());
         } finally {
             setBusy(false);
         }
@@ -155,7 +167,7 @@
 
     function invalidateSelection(event) {
         if (!event.target.classList.contains('lib-filter')) return;
-        filtersPending = filterQuery() !== renderedFilters;
+        filtersPending = controlQuery() !== renderedFilters;
         if (!filtersPending) return;
         allMatching = false;
         checkboxes().forEach(function (box) { box.checked = false; });
@@ -191,7 +203,7 @@
     document.body.addEventListener('htmx:afterSwap', function (event) {
         if (event.detail.target.id === 'book-table') {
             renderedFilters = requestFilters.get(event.detail.xhr);
-            filtersPending = filterQuery() !== renderedFilters;
+            filtersPending = controlQuery() !== renderedFilters;
             allMatching = false;
             updateSelection();
         } else if (event.detail.target.id.startsWith('book-row-')) {
@@ -201,7 +213,7 @@
     });
     document.body.addEventListener('htmx:beforeRequest', function (event) {
         if (event.detail.target && event.detail.target.id === 'book-table') {
-            requestFilters.set(event.detail.xhr, filterQuery());
+            requestFilters.set(event.detail.xhr, controlQuery());
         }
     });
     document.body.addEventListener('htmx:responseError', function (event) {

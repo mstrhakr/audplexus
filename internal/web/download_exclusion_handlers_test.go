@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,106 @@ func TestRestoreReportsQueueFailuresAfterInclusion(t *testing.T) {
 	got, err := db.GetBook(ctx, book.ID)
 	if err != nil || got.ExcludeAutoDownload {
 		t.Fatalf("book not included after queue failure: %+v, %v", got, err)
+	}
+}
+
+func TestLibraryRendersCanonicalFiltersAndMobilePageSelector(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	server := &Server{db: db}
+	router := gin.New()
+	server.router = router
+	server.setupTemplates()
+	router.GET("/library", server.handleLibrary)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"/library?status=processing&account=missing&presence_old=out&page=2", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("library = %d: %s", rec.Code, rec.Body.String())
+	}
+	root, err := html.Parse(strings.NewReader(rec.Body.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selectedStatus, hiddenAccount, hiddenPresence, toolbarSelector bool
+	var filterQuery, page string
+	var walk func(*html.Node, bool)
+	walk = func(node *html.Node, inTable bool) {
+		inTable = inTable || node.Type == html.ElementNode && node.Data == "table"
+		attrs := map[string]string{}
+		for _, attr := range node.Attr {
+			attrs[attr.Key] = attr.Val
+		}
+		if node.Data == "option" && attrs["value"] == "processing" {
+			_, selectedStatus = attrs["selected"]
+		}
+		if node.Data == "input" && attrs["type"] == "hidden" && strings.Contains(attrs["class"], "lib-filter") {
+			hiddenAccount = hiddenAccount || attrs["name"] == "account" && attrs["value"] == "missing"
+			hiddenPresence = hiddenPresence || attrs["name"] == "presence_old" && attrs["value"] == "out"
+		}
+		if attrs["id"] == "select-library-page" && !inTable {
+			toolbarSelector = true
+		}
+		if attrs["id"] == "library-selection" {
+			filterQuery, page = attrs["data-filter-query"], attrs["data-page"]
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child, inTable)
+		}
+	}
+	walk(root, false)
+	query, err := url.ParseQuery(filterQuery)
+	if err != nil || query.Get("status") != "processing" || query.Get("account") != "missing" ||
+		query.Get("presence_old") != "out" || page != "2" {
+		t.Fatalf("canonical filter = %q, page = %q, error = %v", filterQuery, page, err)
+	}
+	if !selectedStatus || !hiddenAccount || !hiddenPresence || !toolbarSelector {
+		t.Fatalf("rendered status=%v account=%v presence=%v toolbar=%v",
+			selectedStatus, hiddenAccount, hiddenPresence, toolbarSelector)
+	}
+}
+
+func TestExclusionAllMatchingRespectsProcessingStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	ctx := context.Background()
+	processing := &database.Book{ASIN: "FILTER_PROCESSING", Title: "Processing", Status: database.BookStatusProcessing}
+	other := &database.Book{ASIN: "FILTER_OTHER", Title: "Other", Status: database.BookStatusDownloading}
+	for _, book := range []*database.Book{processing, other} {
+		if err := db.UpsertBook(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := &Server{db: db}
+	router := gin.New()
+	router.POST("/prepare", server.handlePrepareDownloadExclusion)
+	router.POST("/finish", server.handleFinishDownloadExclusion)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post("/prepare?status=processing", `{"all_matching":true}`)
+	var result struct {
+		Token   string                    `json:"token"`
+		Preview database.ExclusionPreview `json:"preview"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Preview.Selected != 1 {
+		t.Fatalf("prepare = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = post("/finish", fmt.Sprintf(`{"token":%q,"apply":true}`, result.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("finish = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := db.GetBook(ctx, processing.ID)
+	if err != nil || !got.ExcludeAutoDownload {
+		t.Fatalf("processing book = %+v, %v", got, err)
+	}
+	got, err = db.GetBook(ctx, other.ID)
+	if err != nil || got.ExcludeAutoDownload {
+		t.Fatalf("other book = %+v, %v", got, err)
 	}
 }
 

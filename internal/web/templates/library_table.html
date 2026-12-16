@@ -1,8 +1,9 @@
 {{define "library_table.html"}}
 {{$sort := .Filter.SortBy}}
 {{$dir := .Filter.SortDir}}
-<div class="table-wrap" id="library-selection" data-total="{{.Total}}">
+<div class="table-wrap" id="library-selection" data-total="{{.Total}}" data-filter-query="{{.FilterQuery}}" data-page="{{.PageNum}}">
     <div class="actions" style="padding:.5rem;">
+        <label><input type="checkbox" id="select-library-page"> Select this page</label>
         <span id="selection-count" aria-live="polite">No books selected</span>
         <button type="button" class="btn btn-small btn-secondary" id="select-all-matching" hidden>Select all {{.Total}} matching books</button>
         <button type="button" class="btn btn-small btn-secondary" id="exclude-selected" disabled>Exclude from auto-download</button>
@@ -11,7 +12,7 @@
     <table class="tbl">
         <thead>
             <tr>
-                <th><input type="checkbox" id="select-library-page" aria-label="Select books on this page"></th>
+                <th><span class="visually-hidden">Select</span></th>
                 <th class="col-cover">Cover</th>
                 <th class="sortable {{if eq $sort "title"}}sorted{{end}}">
                     <a href="{{index .SortLinks "title"}}">Title <span class="sort-ind">{{if eq $sort "title"}}{{if eq $dir "asc"}}↑{{else}}↓{{end}}{{else}}↕{{end}}</span></a>

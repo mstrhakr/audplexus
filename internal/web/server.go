@@ -1301,6 +1301,21 @@ func (s *Server) handleLibrary(c *gin.Context) {
 	}
 
 	accountOpts, bookAccounts := s.libraryAccountData(ctx, books)
+	accountFilterMissing := accountFilter != ""
+	for _, option := range accountOpts {
+		if option.ID == accountFilter {
+			accountFilterMissing = false
+			break
+		}
+	}
+	presenceOpts := s.libraryPresenceFilterOpts(ctx, destFilterState)
+	hiddenPresenceFilters := make(map[string]string)
+	for id, state := range destFilterState {
+		hiddenPresenceFilters[id] = state
+	}
+	for _, option := range presenceOpts {
+		delete(hiddenPresenceFilters, option.ID)
+	}
 
 	counts := s.libraryStatusCounts(ctx)
 	coverageBasis := s.coverageBasis(ctx)
@@ -1339,30 +1354,32 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		sortLinks[column] = "/library?" + values.Encode()
 	}
 	data := gin.H{
-		"Books":           books,
-		"Total":           total,
-		"Filter":          filter,
-		"Page":            "library",
-		"BookActions":     buildLibraryBookActions(books, s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)),
-		"BookPresence":    s.computeBookPresence(ctx, books),
-		"StatusCounts":    counts,
-		"QueueableCount":  queueableCount,
-		"ActiveStatus":    statusStr,
-		"CoverageBasis":   coverageBasis,
-		"PresenceFilters": s.libraryPresenceFilterOpts(ctx, destFilterState),
-		"OnDiskFilter":    c.Query("on_disk"),
-		"ExclusionFilter": c.Query("excluded"),
-		"AccountFilters":  accountOpts,
-		"AccountFilter":   accountFilter,
-		"BookAccounts":    bookAccounts,
-		"PageNum":         pageNum,
-		"TotalPages":      totalPages,
-		"PageSize":        pageSize,
-		"PageFrom":        from,
-		"PageTo":          to,
-		"PageNums":        paginationNumbers(pageNum, totalPages),
-		"FilterQuery":     filterQuery.Encode(),
-		"SortLinks":       sortLinks,
+		"Books":                 books,
+		"Total":                 total,
+		"Filter":                filter,
+		"Page":                  "library",
+		"BookActions":           buildLibraryBookActions(books, s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)),
+		"BookPresence":          s.computeBookPresence(ctx, books),
+		"StatusCounts":          counts,
+		"QueueableCount":        queueableCount,
+		"ActiveStatus":          statusStr,
+		"CoverageBasis":         coverageBasis,
+		"PresenceFilters":       presenceOpts,
+		"HiddenPresenceFilters": hiddenPresenceFilters,
+		"OnDiskFilter":          c.Query("on_disk"),
+		"ExclusionFilter":       c.Query("excluded"),
+		"AccountFilters":        accountOpts,
+		"AccountFilter":         accountFilter,
+		"AccountFilterMissing":  accountFilterMissing,
+		"BookAccounts":          bookAccounts,
+		"PageNum":               pageNum,
+		"TotalPages":            totalPages,
+		"PageSize":              pageSize,
+		"PageFrom":              from,
+		"PageTo":                to,
+		"PageNums":              paginationNumbers(pageNum, totalPages),
+		"FilterQuery":           filterQuery.Encode(),
+		"SortLinks":             sortLinks,
 	}
 
 	// For HTMX partial requests, render only the table body
