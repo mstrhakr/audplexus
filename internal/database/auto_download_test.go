@@ -72,6 +72,9 @@ func TestExclusionHoldKeepsWaitingJobsFromBeingClaimed(t *testing.T) {
 	if err != nil || preview.Selected != 2 || preview.Waiting != 1 || len(preview.Active) != 1 {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
+	if len(preview.ActiveBookIDs) != 1 || preview.ActiveBookIDs[0] != active.ID {
+		t.Fatalf("active preview book IDs = %v, want %d", preview.ActiveBookIDs, active.ID)
+	}
 	claimed, err = db.GetNextPendingDownload(ctx)
 	if err != nil || claimed == nil || claimed.BookID != other.ID {
 		t.Fatalf("other claim = %+v, %v", claimed, err)
