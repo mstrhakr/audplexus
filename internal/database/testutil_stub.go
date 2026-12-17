@@ -70,6 +70,9 @@ func (s *StubDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, er
 func (s *StubDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter DownloadAccountFilter) (*DownloadQueue, error) {
 	return nil, nil
 }
+func (s *StubDB) RequeueRateLimitedDownload(ctx context.Context, item *DownloadQueue, reason string) error {
+	return nil
+}
 func (s *StubDB) UpdateDownload(ctx context.Context, i *DownloadQueue) error { return nil }
 func (s *StubDB) ListDownloads(ctx context.Context, st *DownloadStatus) ([]DownloadQueue, error) {
 	return nil, nil

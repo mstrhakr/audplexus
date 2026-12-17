@@ -58,6 +58,7 @@ func (d *destinationIDsStubDB) FinishDownloadExclusion(ctx context.Context, toke
 func (d *destinationIDsStubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
 func (d *destinationIDsStubDB) GetNextPendingDownload(ctx context.Context) (*database.DownloadQueue, error) { return nil, nil }
 func (d *destinationIDsStubDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter database.DownloadAccountFilter) (*database.DownloadQueue, error) { return nil, nil }
+func (d *destinationIDsStubDB) RequeueRateLimitedDownload(ctx context.Context, item *database.DownloadQueue, reason string) error { return nil }
 func (d *destinationIDsStubDB) UpdateDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
 func (d *destinationIDsStubDB) ListDownloads(ctx context.Context, status *database.DownloadStatus) ([]database.DownloadQueue, error) { return nil, nil }
 func (d *destinationIDsStubDB) CancelDownload(ctx context.Context, id int64) error { return nil }

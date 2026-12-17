@@ -88,6 +88,54 @@ func (p *PostgresDB) autoDownloadStore() autoDownloadStore {
 	return autoDownloadStore{db: p.db, postgres: true}
 }
 
+func (s *SQLiteDB) RequeueRateLimitedDownload(ctx context.Context, item *DownloadQueue, reason string) error {
+	return s.autoDownloadStore().requeueRateLimitedDownload(ctx, item, reason)
+}
+
+func (p *PostgresDB) RequeueRateLimitedDownload(ctx context.Context, item *DownloadQueue, reason string) error {
+	return p.autoDownloadStore().requeueRateLimitedDownload(ctx, item, reason)
+}
+
+func (s autoDownloadStore) requeueRateLimitedDownload(ctx context.Context, item *DownloadQueue, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin rate-limit requeue: %w", err)
+	}
+	defer tx.Rollback()
+	if err := s.lockBooks(ctx, tx, "id = ?", item.BookID); err != nil {
+		return fmt.Errorf("lock rate-limited book: %w", err)
+	}
+	now := time.Now()
+	result, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ?
+		WHERE id = ? AND status IN (?, ?)`), BookStatusQueued, now, item.BookID, BookStatusQueued, BookStatusDownloading)
+	if err != nil {
+		return fmt.Errorf("restore rate-limited book: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return fmt.Errorf("check rate-limited book: %w", err)
+		}
+		return fmt.Errorf("rate-limited book changed state")
+	}
+	result, err = tx.ExecContext(ctx, s.query(`UPDATE download_queue
+		SET status = ?, progress = 0, error = ?, started_at = NULL, completed_at = NULL, updated_at = ?
+		WHERE id = ? AND book_id = ? AND status = ?`),
+		DownloadStatusPending, reason, now, item.ID, item.BookID, DownloadStatusActive)
+	if err != nil {
+		return fmt.Errorf("requeue rate-limited download: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return fmt.Errorf("check rate-limited download: %w", err)
+		}
+		return fmt.Errorf("rate-limited download changed state")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit rate-limit requeue: %w", err)
+	}
+	return nil
+}
+
 func (s *SQLiteDB) ReconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error) {
 	return s.autoDownloadStore().reconcileBookFile(ctx, observed, status, path, size)
 }

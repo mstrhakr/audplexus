@@ -114,6 +114,9 @@ func (s *settingsOnlyStubDB) GetNextPendingDownload(ctx context.Context) (*datab
 func (s *settingsOnlyStubDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter database.DownloadAccountFilter) (*database.DownloadQueue, error) {
 	return nil, nil
 }
+func (s *settingsOnlyStubDB) RequeueRateLimitedDownload(ctx context.Context, item *database.DownloadQueue, reason string) error {
+	return nil
+}
 func (s *settingsOnlyStubDB) UpdateDownload(ctx context.Context, i *database.DownloadQueue) error {
 	return nil
 }

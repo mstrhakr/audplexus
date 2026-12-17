@@ -26,6 +26,59 @@ func TestDownloadClaimsSkipPausedAccounts(t *testing.T) {
 	testDownloadClaimsSkipPausedAccounts(t, newTestSQLite(t))
 }
 
+func TestRateLimitedRequeuePreservesConcurrentBookState(t *testing.T) {
+	testRateLimitedRequeuePreservesConcurrentBookState(t, newTestSQLite(t))
+}
+
+func testRateLimitedRequeuePreservesConcurrentBookState(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	book := &Book{ASIN: "COOLDOWN_REQUEUE", Title: "Rate-limited book", Status: BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.DeleteBook(context.Background(), book.ID); err != nil {
+			t.Errorf("delete test book: %v", err)
+		}
+	})
+	item := &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}
+	if err := db.EnqueueDownload(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := db.GetNextPendingDownload(ctx)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	if err := db.RequeueRateLimitedDownload(ctx, claimed, "cooldown"); err != nil {
+		t.Fatal(err)
+	}
+	pending := DownloadStatusPending
+	rows, err := db.ListDownloads(ctx, &pending)
+	if err != nil || len(rows) != 1 || rows[0].Error != "cooldown" || rows[0].StartedAt != nil {
+		t.Fatalf("requeued rows = %+v, %v", rows, err)
+	}
+	claimed, err = db.GetNextPendingDownload(ctx)
+	if err != nil || claimed == nil {
+		t.Fatalf("second claim = %+v, %v", claimed, err)
+	}
+	if err := db.UpdateBookStatus(ctx, book.ID, BookStatusComplete); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RequeueRateLimitedDownload(ctx, claimed, "cooldown"); err == nil {
+		t.Fatal("expected concurrent book-state conflict")
+	}
+	active := DownloadStatusActive
+	rows, err = db.ListDownloads(ctx, &active)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("active rows after conflict = %+v, %v", rows, err)
+	}
+	got, err := db.GetBook(ctx, book.ID)
+	if err != nil || got.Status != BookStatusComplete {
+		t.Fatalf("book after conflict = %+v, %v", got, err)
+	}
+}
+
 func testDownloadClaimsSkipPausedAccounts(t *testing.T, db Database) {
 	t.Helper()
 	ctx := context.Background()

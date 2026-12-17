@@ -658,6 +658,9 @@ func (m *reconcileMockDB) GetNextPendingDownload(ctx context.Context) (*database
 func (m *reconcileMockDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter database.DownloadAccountFilter) (*database.DownloadQueue, error) {
 	return nil, nil
 }
+func (m *reconcileMockDB) RequeueRateLimitedDownload(ctx context.Context, item *database.DownloadQueue, reason string) error {
+	return nil
+}
 func (m *reconcileMockDB) UpdateDownload(ctx context.Context, item *database.DownloadQueue) error {
 	return nil
 }
