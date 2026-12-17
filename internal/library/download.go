@@ -609,6 +609,13 @@ func (dm *DownloadManager) PipelineSnapshot(ctx context.Context) PipelineSnapsho
 	}
 }
 
+// ActivePipelineItems returns a snapshot of in-progress pipeline work.
+func (dm *DownloadManager) ActivePipelineItems() []PipelineStateItem {
+	dm.pipeMu.RLock()
+	defer dm.pipeMu.RUnlock()
+	return copyAndSortStateItems(dm.activeByASIN)
+}
+
 func copyAndSortStateItems(src map[string]PipelineStateItem) []PipelineStateItem {
 	items := make([]PipelineStateItem, 0, len(src))
 	for _, it := range src {
@@ -1260,9 +1267,32 @@ func (dm *DownloadManager) cleanupOrphanedFiles(ctx context.Context) {
 // QueueBook adds a book to the download queue.
 // The returned bool reports whether a new queue item was created.
 func (dm *DownloadManager) QueueBook(ctx context.Context, bookID int64, asin string, priority int) (bool, error) {
+	return dm.queueBook(ctx, bookID, asin, priority, false)
+}
+
+// QueueAutomaticBook queues a new book only if automatic downloads are enabled for it.
+func (dm *DownloadManager) QueueAutomaticBook(ctx context.Context, bookID int64, asin string, priority int) (bool, error) {
+	return dm.queueBook(ctx, bookID, asin, priority, true)
+}
+
+// QueueAutomaticBookByID loads and queues an eligible book without requiring its ASIN.
+func (dm *DownloadManager) QueueAutomaticBookByID(ctx context.Context, bookID int64, priority int) (bool, error) {
+	return dm.queueBook(ctx, bookID, "", priority, true)
+}
+
+func (dm *DownloadManager) queueBook(ctx context.Context, bookID int64, asin string, priority int, automatic bool) (bool, error) {
 	book, err := dm.db.GetBook(ctx, bookID)
 	if err != nil {
 		return false, fmt.Errorf("load book: %w", err)
+	}
+	if book == nil {
+		return false, fmt.Errorf("book %d not found", bookID)
+	}
+	if asin == "" {
+		asin = book.ASIN
+	}
+	if automatic && (book.Status != database.BookStatusNew || book.ExcludeAutoDownload) {
+		return false, nil
 	}
 	if changed, err := reconcileBookFromLibrary(ctx, dm.db, book, dm.libraryDir); err != nil {
 		return false, fmt.Errorf("reconcile existing file: %w", err)
@@ -1277,14 +1307,14 @@ func (dm *DownloadManager) QueueBook(ctx context.Context, bookID int64, asin str
 		Priority: priority,
 		Status:   database.DownloadStatusPending,
 	}
+	if automatic {
+		return dm.db.EnqueueAutomaticDownload(ctx, item)
+	}
 	if err := dm.db.EnqueueDownload(ctx, item); err != nil {
 		if errors.Is(err, database.ErrDownloadAlreadyQueued) {
 			return false, nil
 		}
 		return false, fmt.Errorf("queue download: %w", err)
-	}
-	if err := dm.db.UpdateBookStatus(ctx, bookID, database.BookStatusQueued); err != nil {
-		return false, err
 	}
 	return true, nil
 }
@@ -1301,7 +1331,8 @@ func (dm *DownloadManager) QueueNewBooksLimit(ctx context.Context, limit int) (i
 	dm.reconcileLibraryFiles(ctx)
 
 	status := database.BookStatusNew
-	books, _, err := dm.db.ListBooks(ctx, database.BookFilter{Status: &status, Limit: 1000})
+	excluded := false
+	books, _, err := dm.db.ListBooks(ctx, database.BookFilter{Status: &status, ExcludeAutoDownload: &excluded, Limit: 1000})
 	if err != nil {
 		return 0, err
 	}
@@ -1313,7 +1344,7 @@ func (dm *DownloadManager) QueueNewBooksLimit(ctx context.Context, limit int) (i
 
 	queued := 0
 	for _, book := range books {
-		didQueue, err := dm.QueueBook(ctx, book.ID, book.ASIN, 0)
+		didQueue, err := dm.queueBook(ctx, book.ID, book.ASIN, 0, true)
 		if err != nil {
 			dlLog.Error().Err(err).Str("asin", book.ASIN).Msg("failed to queue book")
 			continue

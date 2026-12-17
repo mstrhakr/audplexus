@@ -47,9 +47,15 @@ func (d *destinationIDsStubDB) GetBookByASIN(ctx context.Context, asin string) (
 func (d *destinationIDsStubDB) ListBooks(ctx context.Context, filter database.BookFilter) ([]database.Book, int, error) { return nil, 0, nil }
 func (d *destinationIDsStubDB) CountBooksByStatus(ctx context.Context) (map[database.BookStatus]int, error) { return nil, nil }
 func (d *destinationIDsStubDB) UpsertBook(ctx context.Context, book *database.Book) error { return nil }
+func (d *destinationIDsStubDB) UpsertBookFromSync(ctx context.Context, book *database.Book, status *database.BookStatus) error { return nil }
+func (d *destinationIDsStubDB) ReconcileBookFile(ctx context.Context, book *database.Book, status database.BookStatus, path string, size int64) (bool, error) { return false, nil }
 func (d *destinationIDsStubDB) UpdateBookStatus(ctx context.Context, id int64, status database.BookStatus) error { return nil }
 func (d *destinationIDsStubDB) DeleteBook(ctx context.Context, id int64) error { return nil }
 func (d *destinationIDsStubDB) EnqueueDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
+func (d *destinationIDsStubDB) EnqueueAutomaticDownload(ctx context.Context, item *database.DownloadQueue) (bool, error) { return false, nil }
+func (d *destinationIDsStubDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*database.ExclusionPreview, error) { return nil, nil }
+func (d *destinationIDsStubDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) { return 0, nil }
+func (d *destinationIDsStubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
 func (d *destinationIDsStubDB) GetNextPendingDownload(ctx context.Context) (*database.DownloadQueue, error) { return nil, nil }
 func (d *destinationIDsStubDB) UpdateDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
 func (d *destinationIDsStubDB) ListDownloads(ctx context.Context, status *database.DownloadStatus) ([]database.DownloadQueue, error) { return nil, nil }

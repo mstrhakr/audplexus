@@ -53,11 +53,17 @@ func (s *StubDB) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, erro
 }
 func (s *StubDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int, error) { return nil, nil }
 func (s *StubDB) UpsertBook(ctx context.Context, b *Book) error                       { return nil }
+func (s *StubDB) UpsertBookFromSync(ctx context.Context, b *Book, status *BookStatus) error { return nil }
+func (s *StubDB) ReconcileBookFile(ctx context.Context, b *Book, status BookStatus, path string, size int64) (bool, error) { return false, nil }
 func (s *StubDB) UpdateBookStatus(ctx context.Context, id int64, st BookStatus) error { return nil }
 func (s *StubDB) DeleteBook(ctx context.Context, id int64) error { return nil }
 
 // --- Download Queue ---
 func (s *StubDB) EnqueueDownload(ctx context.Context, i *DownloadQueue) error { return nil }
+func (s *StubDB) EnqueueAutomaticDownload(ctx context.Context, i *DownloadQueue) (bool, error) { return false, nil }
+func (s *StubDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error) { return nil, nil }
+func (s *StubDB) FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error) { return 0, nil }
+func (s *StubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
 func (s *StubDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
 	return nil, nil
 }

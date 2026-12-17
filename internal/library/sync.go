@@ -1342,6 +1342,10 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 			book.Status = database.BookStatusUnavailable
 			book.UnavailableReason = reason
 			existing, exErr := s.db.GetBookByASIN(ctx, book.ASIN)
+			var observedStatus *database.BookStatus
+			if exErr == nil && existing != nil {
+				observedStatus = &existing.Status
+			}
 			if exErr == nil && existing != nil && existing.FilePath != "" {
 				// Audible metadata flipped on a title we already downloaded —
 				// keep the local state rather than clobbering it.
@@ -1351,7 +1355,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 				book.FileSize = existing.FileSize
 			}
 			syncLog.Debug().Str("asin", book.ASIN).Str("content_type", item.ContentType).Msg("recording non-downloadable item as unavailable")
-			if err := s.db.UpsertBook(ctx, &book); err != nil {
+			if err := s.db.UpsertBookFromSync(ctx, &book, observedStatus); err != nil {
 				syncLog.Error().Err(err).Str("asin", book.ASIN).Msg("failed to upsert non-downloadable item")
 			} else {
 				s.stampBookAccounts(ctx, book.ASIN, entry.accountID, owners[book.ASIN])
@@ -1424,7 +1428,11 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		}
 
 		upsertStart := time.Now()
-		if err := s.db.UpsertBook(ctx, &book); err != nil {
+		var observedStatus *database.BookStatus
+		if existing != nil {
+			observedStatus = &existing.Status
+		}
+		if err := s.db.UpsertBookFromSync(ctx, &book, observedStatus); err != nil {
 			upsertMs := time.Since(upsertStart).Milliseconds()
 			dbWriteTimeMs += upsertMs
 			syncLog.Error().Err(err).Str("asin", book.ASIN).Int("upsert_ms", int(upsertMs)).Msg("failed to upsert book")
