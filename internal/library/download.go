@@ -1275,6 +1275,11 @@ func (dm *DownloadManager) QueueAutomaticBook(ctx context.Context, bookID int64,
 	return dm.queueBook(ctx, bookID, asin, priority, true)
 }
 
+// QueueAutomaticBookByID loads and queues an eligible book without requiring its ASIN.
+func (dm *DownloadManager) QueueAutomaticBookByID(ctx context.Context, bookID int64, priority int) (bool, error) {
+	return dm.queueBook(ctx, bookID, "", priority, true)
+}
+
 func (dm *DownloadManager) queueBook(ctx context.Context, bookID int64, asin string, priority int, automatic bool) (bool, error) {
 	book, err := dm.db.GetBook(ctx, bookID)
 	if err != nil {
@@ -1282,6 +1287,9 @@ func (dm *DownloadManager) queueBook(ctx context.Context, bookID int64, asin str
 	}
 	if book == nil {
 		return false, fmt.Errorf("book %d not found", bookID)
+	}
+	if asin == "" {
+		asin = book.ASIN
 	}
 	if automatic && (book.Status != database.BookStatusNew || book.ExcludeAutoDownload) {
 		return false, nil

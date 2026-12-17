@@ -1,10 +1,12 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,6 +16,8 @@ import (
 )
 
 const exclusionHoldDuration = 5 * time.Minute
+const restoreQueueWorkers = 4
+const restoreQueueTimeout = 30 * time.Second
 
 var errInvalidExclusionSelection = errors.New("invalid book selection")
 
@@ -215,11 +219,15 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		return
 	}
 	queued, failed := 0, 0
+	// Once inclusion commits, finish processing even if the client disconnects.
+	queueCtx := context.WithoutCancel(c.Request.Context())
 	// This legacy setting queues the missing backlog; a newly-discovered-only
 	// mode must not queue books merely because they were restored.
 	var autoQueue bool
 	if len(restored) > 0 {
-		value, err := s.db.GetSetting(c.Request.Context(), library.SettingKeyAutoQueueNewBooks)
+		settingCtx, cancel := context.WithTimeout(queueCtx, restoreQueueTimeout)
+		value, err := s.db.GetSetting(settingCtx, library.SettingKeyAutoQueueNewBooks)
+		cancel()
 		if err != nil {
 			webLog.Error().Err(err).Msg("failed to load auto-queue setting for restored books")
 			c.JSON(http.StatusInternalServerError, gin.H{
@@ -231,26 +239,16 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		autoQueue = value == "true" || value == "1"
 	}
 	if autoQueue {
-		for _, id := range restored {
-			book, err := s.db.GetBook(c.Request.Context(), id)
-			if err != nil || book == nil {
-				webLog.Error().Err(err).Int64("book_id", id).Msg("failed to load restored book for automatic queueing")
-				failed++
-				continue
-			}
-			if s.downloads == nil {
-				webLog.Error().Int64("book_id", id).Msg("download manager unavailable for restored book")
-				failed++
-				continue
-			}
-			added, err := s.downloads.QueueAutomaticBook(c.Request.Context(), book.ID, book.ASIN, 0)
-			if err != nil {
-				webLog.Error().Err(err).Int64("book_id", id).Msg("failed to queue restored book")
-				failed++
-			} else if added {
-				queued++
-			}
+		if s.downloads == nil {
+			webLog.Error().Msg("download manager unavailable for restored books")
+			failed = len(restored)
+		} else {
+			queued, failed = s.queueRestoredBooks(queueCtx, restored)
 		}
+	}
+	if c.Request.Context().Err() != nil {
+		webLog.Info().Int("restored", len(restored)).Int("queued", queued).Int("failed", failed).
+			Msg("completed automatic queueing after restore client disconnected")
 	}
 	if failed > 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -260,4 +258,38 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"restored": len(restored), "queued": queued})
+}
+
+func (s *Server) queueRestoredBooks(ctx context.Context, ids []int64) (int, int) {
+	jobs := make(chan int64)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	queued, failed := 0, 0
+	for range min(restoreQueueWorkers, len(ids)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for id := range jobs {
+				bookCtx, cancel := context.WithTimeout(ctx, restoreQueueTimeout)
+				added, err := s.downloads.QueueAutomaticBookByID(bookCtx, id, 0)
+				cancel()
+				if err != nil {
+					webLog.Error().Err(err).Int64("book_id", id).Msg("failed to queue restored book")
+				}
+				mu.Lock()
+				if err != nil {
+					failed++
+				} else if added {
+					queued++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, id := range ids {
+		jobs <- id
+	}
+	close(jobs)
+	workers.Wait()
+	return queued, failed
 }

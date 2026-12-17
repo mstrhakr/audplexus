@@ -18,10 +18,12 @@ across pages. Use the automatic-download filter to find excluded books and
 Individual include/exclude buttons remain available while a book is queued or
 being processed. When the current auto-queue setting is enabled, including
 previously excluded eligible books queues those books immediately. It does not
-queue other unselected or already-included books.
+queue other unselected or already-included books. Large selections continue
+queueing if the browser disconnects, as long as the server keeps running. If
+the server stops or queueing fails, use **Queue New** to retry eligible books.
 
 Excluding books pauses their waiting download jobs for up to five minutes while
-you choose whether to remove or keep those jobs. Jobs already active continue;
+you choose whether to remove or keep those jobs. Jobs and conversions already active continue;
 cancel them manually if needed. If the confirmation is abandoned, waiting jobs
 resume after the hold expires. Exclusion does not stop Audible sync or prevent
 an individually requested download. **Queue New** skips excluded books.

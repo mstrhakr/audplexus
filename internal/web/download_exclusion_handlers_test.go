@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,22 @@ import (
 )
 
 type restoreSettingErrorDB struct{ database.Database }
+
+type restoreDisconnectDB struct {
+	database.Database
+	cancel context.CancelFunc
+	once   sync.Once
+	mu     sync.Mutex
+	loads  map[int64]int
+}
+
+func (db *restoreDisconnectDB) GetBook(ctx context.Context, id int64) (*database.Book, error) {
+	db.once.Do(db.cancel)
+	db.mu.Lock()
+	db.loads[id]++
+	db.mu.Unlock()
+	return db.Database.GetBook(ctx, id)
+}
 
 func TestExclusionPreviewIncludesOnlySelectedActiveConversions(t *testing.T) {
 	preview := &database.ExclusionPreview{
@@ -224,6 +241,56 @@ func TestRestoreDoesNotReconcileProcessingBook(t *testing.T) {
 	got, err := db.GetBook(ctx, book.ID)
 	if err != nil || got.Status != database.BookStatusProcessing || got.ExcludeAutoDownload {
 		t.Fatalf("restored processing book = %+v, %v", got, err)
+	}
+}
+
+func TestRestoreContinuesQueueingAfterClientDisconnects(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	ctx := context.Background()
+	var ids []int64
+	for i := 0; i < 9; i++ {
+		book := &database.Book{ASIN: fmt.Sprintf("DISCONNECT_%d", i), Title: "Restored", Status: database.BookStatusNew}
+		if err := db.UpsertBook(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, book.ID)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, ids, "disconnect-restore", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "disconnect-restore", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, "true"); err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wrapped := &restoreDisconnectDB{Database: db, cancel: cancel, loads: make(map[int64]int)}
+	manager := library.NewDownloadManager(wrapped, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+	server := &Server{db: wrapped, downloads: manager}
+	router := gin.New()
+	router.POST("/restore", server.handleRestoreAutomaticDownloads)
+	body, err := json.Marshal(exclusionSelection{IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/restore", bytes.NewReader(body)).WithContext(requestCtx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if requestCtx.Err() == nil || rec.Code != http.StatusOK {
+		t.Fatalf("restore after disconnect = %d: %s, context = %v", rec.Code, rec.Body.String(), requestCtx.Err())
+	}
+	items, err := db.ListDownloads(ctx, nil)
+	if err != nil || len(items) != len(ids) {
+		t.Fatalf("queued downloads = %d, want %d: %v", len(items), len(ids), err)
+	}
+	for _, id := range ids {
+		if wrapped.loads[id] != 1 {
+			t.Fatalf("book %d loaded %d times, want once", id, wrapped.loads[id])
+		}
 	}
 }
 
