@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +186,44 @@ func TestRestoreQueuesOnlyPreviouslyExcludedBooksWhenAutoQueueEnabled(t *testing
 				t.Fatalf("queued items with auto-queue disabled = %+v", items)
 			}
 		})
+	}
+}
+
+func TestRestoreDoesNotReconcileProcessingBook(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newWebTestDB(t)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "in-progress.m4b")
+	if err := os.WriteFile(path, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	book := &database.Book{ASIN: "RESTORE_PROCESSING", Title: "Processing", Status: database.BookStatusProcessing, FilePath: path}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{book.ID}, "restore-processing", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "restore-processing", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, "true"); err != nil {
+		t.Fatal(err)
+	}
+	manager := library.NewDownloadManager(db, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+	server := &Server{db: db, downloads: manager}
+	router := gin.New()
+	router.POST("/restore", server.handleRestoreAutomaticDownloads)
+	req := httptest.NewRequest(http.MethodPost, "/restore", strings.NewReader(fmt.Sprintf(`{"ids":[%d]}`, book.ID)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := db.GetBook(ctx, book.ID)
+	if err != nil || got.Status != database.BookStatusProcessing || got.ExcludeAutoDownload {
+		t.Fatalf("restored processing book = %+v, %v", got, err)
 	}
 }
 

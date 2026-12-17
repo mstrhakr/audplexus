@@ -26,6 +26,8 @@ type Database interface {
 	// UpsertBookFromSync updates local state only if the observed status is still current.
 	// A nil observed status means sync did not find an existing book.
 	UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error
+	// ReconcileBookFile changes file state only if the observed state is still current.
+	ReconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error)
 	UpdateBookStatus(ctx context.Context, id int64, status BookStatus) error
 	DeleteBook(ctx context.Context, id int64) error
 

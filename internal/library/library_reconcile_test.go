@@ -630,6 +630,12 @@ func (m *reconcileMockDB) UpsertBook(ctx context.Context, book *database.Book) e
 func (m *reconcileMockDB) UpsertBookFromSync(ctx context.Context, book *database.Book, status *database.BookStatus) error {
 	return m.UpsertBook(ctx, book)
 }
+func (m *reconcileMockDB) ReconcileBookFile(ctx context.Context, book *database.Book, status database.BookStatus, path string, size int64) (bool, error) {
+	copyBook := *book
+	copyBook.Status, copyBook.FilePath, copyBook.FileSize = status, path, size
+	m.upserted = &copyBook
+	return true, nil
+}
 func (m *reconcileMockDB) CountBooksByStatus(ctx context.Context) (map[database.BookStatus]int, error) {
 	return nil, nil
 }

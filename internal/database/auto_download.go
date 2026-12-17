@@ -88,6 +88,26 @@ func (p *PostgresDB) autoDownloadStore() autoDownloadStore {
 	return autoDownloadStore{db: p.db, postgres: true}
 }
 
+func (s *SQLiteDB) ReconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error) {
+	return s.autoDownloadStore().reconcileBookFile(ctx, observed, status, path, size)
+}
+func (p *PostgresDB) ReconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error) {
+	return p.autoDownloadStore().reconcileBookFile(ctx, observed, status, path, size)
+}
+func (s autoDownloadStore) reconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error) {
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE books SET status = ?, file_path = ?, file_size = ?, updated_at = ?
+		WHERE id = ? AND status = ? AND file_path = ? AND file_size = ?`),
+		status, path, size, time.Now(), observed.ID, observed.Status, observed.FilePath, observed.FileSize)
+	if err != nil {
+		return false, fmt.Errorf("reconcile book file: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check reconciled book file: %w", err)
+	}
+	return n == 1, nil
+}
+
 func (s *SQLiteDB) EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error) {
 	return s.autoDownloadStore().enqueue(ctx, item, true)
 }

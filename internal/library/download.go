@@ -1280,6 +1280,12 @@ func (dm *DownloadManager) queueBook(ctx context.Context, bookID int64, asin str
 	if err != nil {
 		return false, fmt.Errorf("load book: %w", err)
 	}
+	if book == nil {
+		return false, fmt.Errorf("book %d not found", bookID)
+	}
+	if automatic && (book.Status != database.BookStatusNew || book.ExcludeAutoDownload) {
+		return false, nil
+	}
 	if changed, err := reconcileBookFromLibrary(ctx, dm.db, book, dm.libraryDir); err != nil {
 		return false, fmt.Errorf("reconcile existing file: %w", err)
 	} else if changed || (book != nil && book.Status == database.BookStatusComplete && book.FilePath != "") {

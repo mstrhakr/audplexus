@@ -608,6 +608,51 @@ func TestSQLiteSyncUpsertPreservesConcurrentQueueChanges(t *testing.T) {
 	testSyncUpsertPreservesConcurrentQueueChanges(t, newTestSQLite(t))
 }
 
+func testReconcileBookFilePreservesConcurrentState(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	book := &Book{ASIN: "RECONCILE_CAS", Title: "Reconcile", Status: BookStatusNew}
+	if err := db.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteBook(context.Background(), book.ID) })
+	observed, err := db.GetBook(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateBookStatus(ctx, book.ID, BookStatusProcessing); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := db.ReconcileBookFile(ctx, observed, BookStatusComplete, "/new.m4b", 50)
+	if err != nil || updated {
+		t.Fatalf("stale reconciliation = %v, %v", updated, err)
+	}
+	current, err := db.GetBook(ctx, book.ID)
+	if err != nil || current.Status != BookStatusProcessing || current.FilePath != "" {
+		t.Fatalf("book after stale reconciliation = %+v, %v", current, err)
+	}
+	updated, err = db.ReconcileBookFile(ctx, current, BookStatusComplete, "/new.m4b", 50)
+	if err != nil || !updated {
+		t.Fatalf("current reconciliation = %v, %v", updated, err)
+	}
+	current, err = db.GetBook(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err = db.ReconcileBookFile(ctx, current, BookStatusComplete, "/newer.m4b", 70)
+	if err != nil || !updated {
+		t.Fatalf("new file reconciliation = %v, %v", updated, err)
+	}
+	updated, err = db.ReconcileBookFile(ctx, current, BookStatusNew, "", 0)
+	if err != nil || updated {
+		t.Fatalf("stale file reconciliation = %v, %v", updated, err)
+	}
+}
+
+func TestSQLiteReconcileBookFilePreservesConcurrentState(t *testing.T) {
+	testReconcileBookFilePreservesConcurrentState(t, newTestSQLite(t))
+}
+
 func TestManualEnqueueRollsBackWhenBookStatusUpdateFails(t *testing.T) {
 	db := newTestSQLite(t)
 	ctx := context.Background()

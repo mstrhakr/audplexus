@@ -48,6 +48,7 @@ func (d *destinationIDsStubDB) ListBooks(ctx context.Context, filter database.Bo
 func (d *destinationIDsStubDB) CountBooksByStatus(ctx context.Context) (map[database.BookStatus]int, error) { return nil, nil }
 func (d *destinationIDsStubDB) UpsertBook(ctx context.Context, book *database.Book) error { return nil }
 func (d *destinationIDsStubDB) UpsertBookFromSync(ctx context.Context, book *database.Book, status *database.BookStatus) error { return nil }
+func (d *destinationIDsStubDB) ReconcileBookFile(ctx context.Context, book *database.Book, status database.BookStatus, path string, size int64) (bool, error) { return false, nil }
 func (d *destinationIDsStubDB) UpdateBookStatus(ctx context.Context, id int64, status database.BookStatus) error { return nil }
 func (d *destinationIDsStubDB) DeleteBook(ctx context.Context, id int64) error { return nil }
 func (d *destinationIDsStubDB) EnqueueDownload(ctx context.Context, item *database.DownloadQueue) error { return nil }
