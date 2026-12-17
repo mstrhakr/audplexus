@@ -10,7 +10,7 @@
                 <button hx-post="/api/sync/quick" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-secondary" title="Update Audible library only — fast check for new books">Quick Sync</button>
                 <button hx-post="/api/sync/full" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-primary" title="Full sync: Audible + filesystem scan + media server library check">Full Sync</button>
             </div>
-            <button hx-post="/api/downloads/queue-all" hx-swap="none" class="btn btn-primary">Queue New ({{index .StatusCounts "new"}})</button>
+            <button hx-post="/api/downloads/queue-all" hx-swap="none" class="btn btn-primary">Queue New ({{.QueueableCount}})</button>
             <button hx-post="/api/downloads/retry-all" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-danger">Retry Failed</button>
         </div>
     </div>
@@ -31,13 +31,13 @@
     </div>
 
     {{$onDisk := .OnDiskFilter}}
-    <div class="filter-bar">
+    <div class="filter-bar" hx-sync="#book-table:replace">
         <div class="search-input">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input type="text" name="search" placeholder="Search title, author, narrator, ASIN…"
                    class="lib-filter"
                    hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
-                   hx-trigger="keyup changed delay:300ms"
+                   hx-trigger="input changed delay:300ms"
                    hx-include=".lib-filter"
                    value="{{$search}}">
         </div>
@@ -54,6 +54,9 @@
             <option value="complete" {{if eq $active "complete"}}selected{{end}}>Complete</option>
             <option value="failed" {{if eq $active "failed"}}selected{{end}}>Failed</option>
             <option value="unavailable" {{if eq $active "unavailable"}}selected{{end}}>Unavailable</option>
+            {{if and $active (not (or (eq $active "available") (eq $active "new") (eq $active "queued") (eq $active "downloading") (eq $active "complete") (eq $active "failed") (eq $active "unavailable")))}}
+            <option value="{{$active}}" selected>{{$active}}</option>
+            {{end}}
         </select>
         <select name="on_disk" aria-label="Filter by disk presence"
                 class="lib-filter"
@@ -64,13 +67,23 @@
             <option value="yes" {{if eq $onDisk "yes"}}selected{{end}}>On disk</option>
             <option value="no" {{if eq $onDisk "no"}}selected{{end}}>Not on disk</option>
         </select>
-        {{if .AccountFilters}}
+        <select name="excluded" aria-label="Filter automatic downloads"
+                class="lib-filter"
+                hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
+                hx-trigger="change"
+                hx-include=".lib-filter">
+            <option value="" {{if eq .ExclusionFilter ""}}selected{{end}}>All automatic download states</option>
+            <option value="yes" {{if eq .ExclusionFilter "yes"}}selected{{end}}>Excluded from automatic downloads</option>
+            <option value="no" {{if eq .ExclusionFilter "no"}}selected{{end}}>Included in automatic downloads</option>
+        </select>
+        {{if or .AccountFilters .AccountFilter}}
         <select name="account" aria-label="Filter by Audible account"
                 class="lib-filter"
                 hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
                 hx-trigger="change"
                 hx-include=".lib-filter">
             <option value="" {{if eq $.AccountFilter ""}}selected{{end}}>All accounts</option>
+            {{if $.AccountFilterMissing}}<option value="{{$.AccountFilter}}" selected>Unavailable account</option>{{end}}
             {{range .AccountFilters}}
             <option value="{{.ID}}" {{if eq $.AccountFilter .ID}}selected{{end}}>{{.DisplayName}}</option>
             {{end}}
@@ -85,6 +98,17 @@
             <option value="" {{if eq .State ""}}selected{{end}}>Any · {{.DisplayName}}</option>
             <option value="in" {{if eq .State "in"}}selected{{end}}>In {{.DisplayName}}</option>
             <option value="out" {{if eq .State "out"}}selected{{end}}>Missing from {{.DisplayName}}</option>
+        </select>
+        {{end}}
+        {{range $id, $state := .HiddenPresenceFilters}}
+        <select name="presence_{{$id}}" aria-label="Filter by presence in unavailable destination {{$id}}"
+                class="lib-filter"
+                hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
+                hx-trigger="change"
+                hx-include=".lib-filter">
+            <option value="">Any · unavailable destination {{$id}}</option>
+            <option value="in" {{if eq $state "in"}}selected{{end}}>In unavailable destination {{$id}}</option>
+            <option value="out" {{if eq $state "out"}}selected{{end}}>Missing from unavailable destination {{$id}}</option>
         </select>
         {{end}}
         <select name="sort" aria-label="Sort by"
@@ -111,9 +135,25 @@
         {{template "library_table.html" .}}
     </div>
 
+    <dialog id="exclusion-dialog" aria-labelledby="exclusion-title" style="max-width:36rem;padding:1.5rem;">
+        <h2 id="exclusion-title">Exclude from automatic downloads</h2>
+        <p id="exclusion-summary"></p>
+        <p id="exclusion-active"></p>
+        <ul id="exclusion-active-list"></ul>
+        <p>Waiting jobs are temporarily held for five minutes while you decide. Active work continues.</p>
+        <p id="exclusion-error" role="alert"></p>
+        <div class="actions">
+            <button type="button" class="btn btn-primary" id="exclusion-remove">Exclude and remove waiting</button>
+            <button type="button" class="btn btn-secondary" id="exclusion-keep">Exclude and keep waiting</button>
+            <button type="button" class="btn btn-secondary" id="exclusion-cancel">Cancel</button>
+        </div>
+    </dialog>
+
     {{template "book_detail_modal.html" .}}
 </div>
 
+<script src="/static/library-exclusions.js"></script>
+<style>#select-all-matching[hidden] { display: none; }</style>
 <script>
 // Library-page-only: close any open row-more dropdowns when clicking
 // outside them. The shared modal partial handles its own click delegation

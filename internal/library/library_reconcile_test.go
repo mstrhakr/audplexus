@@ -601,6 +601,11 @@ type reconcileMockDB struct {
 	books    []database.Book
 }
 
+func (m *reconcileMockDB) EnqueueAutomaticDownload(ctx context.Context, item *database.DownloadQueue) (bool, error) { return false, nil }
+func (m *reconcileMockDB) PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expires time.Time) (*database.ExclusionPreview, error) { return nil, nil }
+func (m *reconcileMockDB) FinishDownloadExclusion(ctx context.Context, token string, apply, remove bool) (int, error) { return 0, nil }
+func (m *reconcileMockDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error) { return nil, nil }
+
 func (m *reconcileMockDB) ListBooks(ctx context.Context, filter database.BookFilter) ([]database.Book, int, error) {
 	if m.books == nil {
 		return nil, 0, nil
@@ -621,6 +626,15 @@ func (m *reconcileMockDB) UpsertBook(ctx context.Context, book *database.Book) e
 	copyBook := *book
 	m.upserted = &copyBook
 	return nil
+}
+func (m *reconcileMockDB) UpsertBookFromSync(ctx context.Context, book *database.Book, status *database.BookStatus) error {
+	return m.UpsertBook(ctx, book)
+}
+func (m *reconcileMockDB) ReconcileBookFile(ctx context.Context, book *database.Book, status database.BookStatus, path string, size int64) (bool, error) {
+	copyBook := *book
+	copyBook.Status, copyBook.FilePath, copyBook.FileSize = status, path, size
+	m.upserted = &copyBook
+	return true, nil
 }
 func (m *reconcileMockDB) CountBooksByStatus(ctx context.Context) (map[database.BookStatus]int, error) {
 	return nil, nil

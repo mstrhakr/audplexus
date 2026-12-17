@@ -23,11 +23,21 @@ type Database interface {
 	// filter tabs so we don't fire 7 LIMIT-1 counts per page render.
 	CountBooksByStatus(ctx context.Context) (map[BookStatus]int, error)
 	UpsertBook(ctx context.Context, book *Book) error
+	// UpsertBookFromSync updates local state only if the observed status is still current.
+	// A nil observed status means sync did not find an existing book.
+	UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error
+	// ReconcileBookFile changes file state only if the observed state is still current.
+	ReconcileBookFile(ctx context.Context, observed *Book, status BookStatus, path string, size int64) (bool, error)
 	UpdateBookStatus(ctx context.Context, id int64, status BookStatus) error
 	DeleteBook(ctx context.Context, id int64) error
 
 	// Download Queue
+	// EnqueueDownload atomically marks the book queued when inserting a pending job.
 	EnqueueDownload(ctx context.Context, item *DownloadQueue) error
+	EnqueueAutomaticDownload(ctx context.Context, item *DownloadQueue) (bool, error)
+	PrepareDownloadExclusion(ctx context.Context, ids []int64, token string, expiresAt time.Time) (*ExclusionPreview, error)
+	FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error)
+	RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error)
 	GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error)
 	UpdateDownload(ctx context.Context, item *DownloadQueue) error
 	ListDownloads(ctx context.Context, status *DownloadStatus) ([]DownloadQueue, error)
@@ -121,7 +131,8 @@ type Database interface {
 
 // BookFilter defines parameters for listing books.
 type BookFilter struct {
-	Status *BookStatus
+	Status              *BookStatus
+	ExcludeAutoDownload *bool
 	// ExcludeStatuses filters out rows whose status matches any listed value.
 	// Used by derived UI buckets such as "available" = all minus unavailable.
 	ExcludeStatuses []BookStatus

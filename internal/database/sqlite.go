@@ -75,7 +75,7 @@ func (s *SQLiteDB) GetBook(ctx context.Context, id int64) (*Book, error) {
 	return s.scanBook(s.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE id = ?`, id))
 }
@@ -84,7 +84,7 @@ func (s *SQLiteDB) GetBookByASIN(ctx context.Context, asin string) (*Book, error
 	return s.scanBook(s.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE asin = ?`, asin))
 }
@@ -121,7 +121,7 @@ func (s *SQLiteDB) ListBooks(ctx context.Context, filter BookFilter) ([]Book, in
 
 	query := `SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 	                 duration, series, series_position, cover_url, purchase_date, release_date,
-	                 drm_type, status, unavailable_reason, file_path, file_size,
+	                 drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 	                 created_at, updated_at
 	          FROM books` + where + orderBy + limit + offset
 
@@ -164,13 +164,35 @@ func (s *SQLiteDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int, 
 }
 
 func (s *SQLiteDB) UpsertBook(ctx context.Context, book *Book) error {
+	return s.upsertBook(ctx, book, false, nil)
+}
+
+func (s *SQLiteDB) UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error {
+	return s.upsertBook(ctx, book, true, observedStatus)
+}
+
+func (s *SQLiteDB) upsertBook(ctx context.Context, book *Book, fromSync bool, observedStatus *BookStatus) error {
 	now := time.Now()
 	book.UpdatedAt = now
 	if book.CreatedAt.IsZero() {
 		book.CreatedAt = now
 	}
 
-	result, err := s.db.ExecContext(ctx,
+	stateUpdate := `status=excluded.status, unavailable_reason=excluded.unavailable_reason,
+		    file_path=excluded.file_path, file_size=excluded.file_size`
+	args := []interface{}{
+		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
+		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
+		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
+		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt,
+	}
+	if fromSync {
+		stateUpdate = `status=CASE WHEN books.status = ? THEN excluded.status ELSE books.status END,
+		    unavailable_reason=CASE WHEN books.status = ? THEN excluded.unavailable_reason ELSE books.unavailable_reason END,
+		    file_path=books.file_path, file_size=books.file_size`
+		args = append(args, observedStatus, observedStatus)
+	}
+	result, err := s.db.ExecContext(ctx, fmt.Sprintf(
 		`INSERT INTO books (asin, title, author, author_asin, narrator, publisher, description,
 		                    duration, series, series_position, cover_url, purchase_date, release_date,
 		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at)
@@ -180,12 +202,7 @@ func (s *SQLiteDB) UpsertBook(ctx context.Context, book *Book) error {
 		    narrator=excluded.narrator, publisher=excluded.publisher, description=excluded.description,
 		    duration=excluded.duration, series=excluded.series, series_position=excluded.series_position,
 		    cover_url=excluded.cover_url, purchase_date=excluded.purchase_date, release_date=excluded.release_date,
-		    drm_type=excluded.drm_type, status=excluded.status, unavailable_reason=excluded.unavailable_reason,
-		    file_path=excluded.file_path, file_size=excluded.file_size, updated_at=excluded.updated_at`,
-		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
-		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
-		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
-		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt)
+		    drm_type=excluded.drm_type, %s, updated_at=excluded.updated_at`, stateUpdate), args...)
 	if err != nil {
 		return fmt.Errorf("upsert book: %w", err)
 	}
@@ -212,29 +229,11 @@ func (s *SQLiteDB) DeleteBook(ctx context.Context, id int64) error {
 // --- Download Queue ---
 
 func (s *SQLiteDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) error {
-	now := time.Now()
-	item.CreatedAt = now
-	item.UpdatedAt = now
-	if strings.TrimSpace(string(item.Status)) == "" {
-		item.Status = DownloadStatusPending
-	}
-	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING`,
-		item.BookID, item.ASIN, item.Priority, item.Status, item.CreatedAt, item.UpdatedAt)
-	if err != nil {
-		return fmt.Errorf("enqueue download: %w", err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("enqueue download: check insert result: %w", err)
-	}
-	if rowsAffected == 0 {
+	queued, err := s.autoDownloadStore().enqueue(ctx, item, false)
+	if err == nil && !queued {
 		return ErrDownloadAlreadyQueued
 	}
-	item.ID, _ = result.LastInsertId()
-	return nil
+	return err
 }
 
 func (s *SQLiteDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
@@ -248,8 +247,12 @@ func (s *SQLiteDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, 
 
 	row := tx.QueryRowContext(ctx,
 		`SELECT id, book_id, asin, priority, status, progress, error, started_at, completed_at, created_at, updated_at
-		 FROM download_queue WHERE status IN (?, ?) ORDER BY priority DESC, created_at ASC LIMIT 1`,
-		DownloadStatusPending, DownloadStatusReorganize)
+		 FROM download_queue WHERE status IN (?, ?)
+		   AND (status = ? OR NOT EXISTS (
+		     SELECT 1 FROM books WHERE books.id = download_queue.book_id AND exclusion_hold_until > ?
+		   ))
+		 ORDER BY priority DESC, created_at ASC LIMIT 1`,
+		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusReorganize, time.Now().Unix())
 
 	var d DownloadQueue
 	if err := row.Scan(&d.ID, &d.BookID, &d.ASIN, &d.Priority, &d.Status, &d.Progress,
@@ -356,6 +359,15 @@ func (s *SQLiteDB) RetryDownload(ctx context.Context, id int64) error {
 		bookID, asin, priority, DownloadStatusPending, now, now).Scan(&newID)
 	if err != nil {
 		if err == sql.ErrNoRows {
+			preserved, preserveErr := s.autoDownloadStore().preserveDeferredManual(ctx, tx, bookID, asin, priority)
+			if preserveErr != nil {
+				return fmt.Errorf("retry download: preserve manual override: %w", preserveErr)
+			}
+			if preserved {
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("retry download: commit manual override: %w", err)
+				}
+			}
 			return ErrDownloadAlreadyQueued
 		}
 		return fmt.Errorf("retry download: enqueue: %w", err)
@@ -393,7 +405,7 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT asin, book_id, MAX(priority) as priority
 		 FROM download_queue WHERE status = ?
-		 GROUP BY asin, book_id`,
+		 GROUP BY asin, book_id ORDER BY book_id, asin`,
 		DownloadStatusFailed)
 	if err != nil {
 		return 0, fmt.Errorf("retry all: list failed: %w", err)
@@ -419,6 +431,15 @@ func (s *SQLiteDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 
 	var retried int64
 	for _, e := range entries {
+		var excluded bool
+		var holdUntil int64
+		if err := tx.QueryRowContext(ctx, `SELECT exclude_auto_download, exclusion_hold_until FROM books WHERE id = ?`, e.bookID).
+			Scan(&excluded, &holdUntil); err != nil {
+			return 0, fmt.Errorf("retry all: load book %d: %w", e.bookID, err)
+		}
+		if excluded || holdUntil > time.Now().Unix() {
+			continue
+		}
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?)
@@ -758,7 +779,7 @@ func (s *SQLiteDB) scanBook(row *sql.Row) (*Book, error) {
 	err := row.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -774,7 +795,7 @@ func (s *SQLiteDB) scanBookRow(rows *sql.Rows) (*Book, error) {
 	err := rows.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("scan book row: %w", err)
@@ -827,6 +848,10 @@ func buildBookWhere(filter BookFilter) (string, []interface{}) {
 	var clauses []string
 	var args []interface{}
 
+	if filter.ExcludeAutoDownload != nil {
+		clauses = append(clauses, "exclude_auto_download = ?")
+		args = append(args, *filter.ExcludeAutoDownload)
+	}
 	if filter.Status != nil {
 		clauses = append(clauses, "status = ?")
 		args = append(args, *filter.Status)

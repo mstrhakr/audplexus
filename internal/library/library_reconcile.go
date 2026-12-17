@@ -735,21 +735,23 @@ func reconcileBookFromLibrary(ctx context.Context, db database.Database, book *d
 			return false, nil
 		}
 
-		book.FilePath = p
-		book.FileSize = fi.Size()
-		book.Status = database.BookStatusComplete
-		if err := db.UpsertBook(ctx, book); err != nil {
+		updated, err := db.ReconcileBookFile(ctx, book, database.BookStatusComplete, p, fi.Size())
+		if err != nil {
 			return false, err
+		}
+		if updated {
+			book.FilePath, book.FileSize, book.Status = p, fi.Size(), database.BookStatusComplete
 		}
 		return true, nil
 	}
 
 	if book.Status == database.BookStatusComplete {
-		book.FilePath = ""
-		book.FileSize = 0
-		book.Status = database.BookStatusNew
-		if err := db.UpsertBook(ctx, book); err != nil {
+		updated, err := db.ReconcileBookFile(ctx, book, database.BookStatusNew, "", 0)
+		if err != nil {
 			return false, err
+		}
+		if updated {
+			book.FilePath, book.FileSize, book.Status = "", 0, database.BookStatusNew
 		}
 		return true, nil
 	}

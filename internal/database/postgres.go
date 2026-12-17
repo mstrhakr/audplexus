@@ -70,7 +70,7 @@ func (p *PostgresDB) GetBook(ctx context.Context, id int64) (*Book, error) {
 	return p.scanBook(p.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE id = $1`, id))
 }
@@ -79,7 +79,7 @@ func (p *PostgresDB) GetBookByASIN(ctx context.Context, asin string) (*Book, err
 	return p.scanBook(p.db.QueryRowContext(ctx,
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
-		        drm_type, status, unavailable_reason, file_path, file_size,
+		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 		        created_at, updated_at
 		 FROM books WHERE asin = $1`, asin))
 }
@@ -119,7 +119,7 @@ func (p *PostgresDB) ListBooks(ctx context.Context, filter BookFilter) ([]Book, 
 
 	query := `SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 	                 duration, series, series_position, cover_url, purchase_date, release_date,
-	                 drm_type, status, unavailable_reason, file_path, file_size,
+	                 drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
 	                 created_at, updated_at
 	          FROM books` + where + orderBy + limit + offset
 
@@ -162,13 +162,35 @@ func (p *PostgresDB) CountBooksByStatus(ctx context.Context) (map[BookStatus]int
 }
 
 func (p *PostgresDB) UpsertBook(ctx context.Context, book *Book) error {
+	return p.upsertBook(ctx, book, false, nil)
+}
+
+func (p *PostgresDB) UpsertBookFromSync(ctx context.Context, book *Book, observedStatus *BookStatus) error {
+	return p.upsertBook(ctx, book, true, observedStatus)
+}
+
+func (p *PostgresDB) upsertBook(ctx context.Context, book *Book, fromSync bool, observedStatus *BookStatus) error {
 	now := time.Now()
 	book.UpdatedAt = now
 	if book.CreatedAt.IsZero() {
 		book.CreatedAt = now
 	}
 
-	err := p.db.QueryRowContext(ctx,
+	stateUpdate := `status=EXCLUDED.status, unavailable_reason=EXCLUDED.unavailable_reason,
+		    file_path=EXCLUDED.file_path, file_size=EXCLUDED.file_size`
+	args := []interface{}{
+		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
+		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
+		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
+		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt,
+	}
+	if fromSync {
+		stateUpdate = `status=CASE WHEN books.status = $21 THEN EXCLUDED.status ELSE books.status END,
+		    unavailable_reason=CASE WHEN books.status = $21 THEN EXCLUDED.unavailable_reason ELSE books.unavailable_reason END,
+		    file_path=books.file_path, file_size=books.file_size`
+		args = append(args, observedStatus)
+	}
+	err := p.db.QueryRowContext(ctx, fmt.Sprintf(
 		`INSERT INTO books (asin, title, author, author_asin, narrator, publisher, description,
 		                    duration, series, series_position, cover_url, purchase_date, release_date,
 		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at)
@@ -178,13 +200,8 @@ func (p *PostgresDB) UpsertBook(ctx context.Context, book *Book) error {
 		    narrator=EXCLUDED.narrator, publisher=EXCLUDED.publisher, description=EXCLUDED.description,
 		    duration=EXCLUDED.duration, series=EXCLUDED.series, series_position=EXCLUDED.series_position,
 		    cover_url=EXCLUDED.cover_url, purchase_date=EXCLUDED.purchase_date, release_date=EXCLUDED.release_date,
-		    drm_type=EXCLUDED.drm_type, status=EXCLUDED.status, unavailable_reason=EXCLUDED.unavailable_reason,
-		    file_path=EXCLUDED.file_path, file_size=EXCLUDED.file_size, updated_at=EXCLUDED.updated_at
-		 RETURNING id`,
-		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
-		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
-		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
-		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt).Scan(&book.ID)
+		    drm_type=EXCLUDED.drm_type, %s, updated_at=EXCLUDED.updated_at
+		 RETURNING id`, stateUpdate), args...).Scan(&book.ID)
 	if err != nil {
 		return fmt.Errorf("upsert book: %w", err)
 	}
@@ -206,25 +223,11 @@ func (p *PostgresDB) DeleteBook(ctx context.Context, id int64) error {
 // --- Download Queue ---
 
 func (p *PostgresDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) error {
-	now := time.Now()
-	item.CreatedAt = now
-	item.UpdatedAt = now
-	if strings.TrimSpace(string(item.Status)) == "" {
-		item.Status = DownloadStatusPending
+	queued, err := p.autoDownloadStore().enqueue(ctx, item, false)
+	if err == nil && !queued {
+		return ErrDownloadAlreadyQueued
 	}
-	err := p.db.QueryRowContext(ctx,
-		`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
-		 ON CONFLICT (asin) WHERE status IN ('pending', 'active', 'reorganize', 'reorganizing') DO NOTHING
-		 RETURNING id`,
-		item.BookID, item.ASIN, item.Priority, item.Status, item.CreatedAt, item.UpdatedAt).Scan(&item.ID)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return ErrDownloadAlreadyQueued
-		}
-		return fmt.Errorf("enqueue download: %w", err)
-	}
-	return nil
+	return err
 }
 
 func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
@@ -232,12 +235,13 @@ func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue
 	now := time.Now()
 	row := p.db.QueryRowContext(ctx,
 		`WITH next_item AS (
-		   SELECT id, status
-		   FROM download_queue
-		   WHERE status IN ($1, $2)
-		   ORDER BY priority DESC, created_at ASC
+		   SELECT dq.id, dq.status
+		   FROM download_queue dq JOIN books b ON b.id = dq.book_id
+		   WHERE dq.status IN ($1, $2)
+		     AND (dq.status = $2 OR b.exclusion_hold_until <= $6)
+		   ORDER BY dq.priority DESC, dq.created_at ASC
 		   LIMIT 1
-		   FOR UPDATE SKIP LOCKED
+		   FOR UPDATE OF dq, b SKIP LOCKED
 		 )
 		 UPDATE download_queue dq
 		 SET status = CASE
@@ -249,7 +253,7 @@ func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue
 		 FROM next_item ni
 		 WHERE dq.id = ni.id
 		 RETURNING dq.id, dq.book_id, dq.asin, dq.priority, dq.status, dq.progress, dq.error, dq.started_at, dq.completed_at, dq.created_at, dq.updated_at`,
-		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusActive, DownloadStatusReorganizing, now)
+		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusActive, DownloadStatusReorganizing, now, now.Unix())
 
 	var d DownloadQueue
 	if err := row.Scan(&d.ID, &d.BookID, &d.ASIN, &d.Priority, &d.Status, &d.Progress,
@@ -326,6 +330,11 @@ func (p *PostgresDB) RetryDownload(ctx context.Context, id int64) error {
 		return fmt.Errorf("retry download: lookup: %w", err)
 	}
 
+	var lockedBookID int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM books WHERE id = $1 FOR UPDATE`, bookID).Scan(&lockedBookID); err != nil {
+		return fmt.Errorf("retry download: lock book: %w", err)
+	}
+
 	now := time.Now()
 	var newID int64
 	err = tx.QueryRowContext(ctx,
@@ -336,6 +345,15 @@ func (p *PostgresDB) RetryDownload(ctx context.Context, id int64) error {
 		bookID, asin, priority, DownloadStatusPending, now, now).Scan(&newID)
 	if err != nil {
 		if err == sql.ErrNoRows {
+			preserved, preserveErr := p.autoDownloadStore().preserveDeferredManual(ctx, tx, bookID, asin, priority)
+			if preserveErr != nil {
+				return fmt.Errorf("retry download: preserve manual override: %w", preserveErr)
+			}
+			if preserved {
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("retry download: commit manual override: %w", err)
+				}
+			}
 			return ErrDownloadAlreadyQueued
 		}
 		return fmt.Errorf("retry download: enqueue: %w", err)
@@ -370,7 +388,7 @@ func (p *PostgresDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT asin, book_id, MAX(priority) as priority
 		 FROM download_queue WHERE status = $1
-		 GROUP BY asin, book_id`,
+		 GROUP BY asin, book_id ORDER BY book_id, asin`,
 		DownloadStatusFailed)
 	if err != nil {
 		return 0, fmt.Errorf("retry all: list failed: %w", err)
@@ -396,6 +414,16 @@ func (p *PostgresDB) RetryAllDownloads(ctx context.Context) (int64, error) {
 
 	var retried int64
 	for _, e := range entries {
+		var excluded bool
+		var holdUntil int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT exclude_auto_download, exclusion_hold_until FROM books WHERE id = $1 FOR UPDATE`, e.bookID).
+			Scan(&excluded, &holdUntil); err != nil {
+			return 0, fmt.Errorf("retry all: lock book %d: %w", e.bookID, err)
+		}
+		if excluded || holdUntil > time.Now().Unix() {
+			continue
+		}
 		var newID int64
 		err := tx.QueryRowContext(ctx,
 			`INSERT INTO download_queue (book_id, asin, priority, status, created_at, updated_at)
@@ -726,7 +754,7 @@ func (p *PostgresDB) scanBook(row *sql.Row) (*Book, error) {
 	err := row.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -742,7 +770,7 @@ func (p *PostgresDB) scanBookRow(rows *sql.Rows) (*Book, error) {
 	err := rows.Scan(&b.ID, &b.ASIN, &b.Title, &b.Author, &b.AuthorASIN, &b.Narrator,
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
-		&b.UnavailableReason, &b.FilePath, &b.FileSize,
+		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
 		&b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("scan book row: %w", err)
@@ -780,6 +808,11 @@ func buildBookWherePostgres(filter BookFilter) (string, []interface{}) {
 	var args []interface{}
 	paramIdx := 1
 
+	if filter.ExcludeAutoDownload != nil {
+		clauses = append(clauses, fmt.Sprintf("exclude_auto_download = $%d", paramIdx))
+		args = append(args, *filter.ExcludeAutoDownload)
+		paramIdx++
+	}
 	if filter.Status != nil {
 		clauses = append(clauses, fmt.Sprintf("status = $%d", paramIdx))
 		args = append(args, *filter.Status)
