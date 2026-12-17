@@ -79,6 +79,14 @@ type DownloadQueue struct {
 	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
+// DownloadAccountFilter describes which loaded accounts may start requests.
+// Books with no loaded owner route to the primary account.
+type DownloadAccountFilter struct {
+	PrimaryAvailable bool
+	Available        []string
+	Paused           []string
+}
+
 // ExclusionPreview describes work held while an exclusion is confirmed.
 type ExclusionPreview struct {
 	Selected      int      `json:"selected"`

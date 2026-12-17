@@ -237,6 +237,10 @@ func (s *SQLiteDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) err
 }
 
 func (s *SQLiteDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
+	return s.GetNextPendingDownloadForAccounts(ctx, DownloadAccountFilter{PrimaryAvailable: true})
+}
+
+func (s *SQLiteDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter DownloadAccountFilter) (*DownloadQueue, error) {
 	// Atomically claim the next pending item by updating its status to active
 	// in the same transaction, preventing duplicate processing by concurrent workers.
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -245,14 +249,34 @@ func (s *SQLiteDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, 
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRowContext(ctx,
-		`SELECT id, book_id, asin, priority, status, progress, error, started_at, completed_at, created_at, updated_at
+	query := `SELECT id, book_id, asin, priority, status, progress, error, started_at, completed_at, created_at, updated_at
 		 FROM download_queue WHERE status IN (?, ?)
 		   AND (status = ? OR NOT EXISTS (
 		     SELECT 1 FROM books WHERE books.id = download_queue.book_id AND exclusion_hold_until > ?
-		   ))
-		 ORDER BY priority DESC, created_at ASC LIMIT 1`,
-		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusReorganize, time.Now().Unix())
+		   ))`
+	args := []interface{}{DownloadStatusPending, DownloadStatusReorganize, DownloadStatusReorganize, time.Now().Unix()}
+	if !filter.PrimaryAvailable {
+		if len(filter.Available) == 0 {
+			query += ` AND status = ?`
+			args = append(args, DownloadStatusReorganize)
+		} else {
+			query += ` AND (status = ? OR EXISTS (SELECT 1 FROM books WHERE books.id = download_queue.book_id AND account_id IN (` +
+				strings.TrimRight(strings.Repeat("?,", len(filter.Available)), ",") + `)))`
+			args = append(args, DownloadStatusReorganize)
+			for _, id := range filter.Available {
+				args = append(args, id)
+			}
+		}
+	} else if len(filter.Paused) > 0 {
+		query += ` AND (status = ? OR NOT EXISTS (SELECT 1 FROM books WHERE books.id = download_queue.book_id AND account_id IN (` +
+			strings.TrimRight(strings.Repeat("?,", len(filter.Paused)), ",") + `)))`
+		args = append(args, DownloadStatusReorganize)
+		for _, id := range filter.Paused {
+			args = append(args, id)
+		}
+	}
+	query += ` ORDER BY priority DESC, created_at ASC LIMIT 1`
+	row := tx.QueryRowContext(ctx, query, args...)
 
 	var d DownloadQueue
 	if err := row.Scan(&d.ID, &d.BookID, &d.ASIN, &d.Priority, &d.Status, &d.Progress,

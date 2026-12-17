@@ -67,6 +67,9 @@ func (s *StubDB) RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]
 func (s *StubDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
 	return nil, nil
 }
+func (s *StubDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter DownloadAccountFilter) (*DownloadQueue, error) {
+	return nil, nil
+}
 func (s *StubDB) UpdateDownload(ctx context.Context, i *DownloadQueue) error { return nil }
 func (s *StubDB) ListDownloads(ctx context.Context, st *DownloadStatus) ([]DownloadQueue, error) {
 	return nil, nil

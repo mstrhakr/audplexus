@@ -39,6 +39,7 @@ type Database interface {
 	FinishDownloadExclusion(ctx context.Context, token string, apply, removeWaiting bool) (int, error)
 	RestoreAutomaticDownloads(ctx context.Context, ids []int64) ([]int64, error)
 	GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error)
+	GetNextPendingDownloadForAccounts(ctx context.Context, filter DownloadAccountFilter) (*DownloadQueue, error)
 	UpdateDownload(ctx context.Context, item *DownloadQueue) error
 	ListDownloads(ctx context.Context, status *DownloadStatus) ([]DownloadQueue, error)
 	CancelDownload(ctx context.Context, id int64) error

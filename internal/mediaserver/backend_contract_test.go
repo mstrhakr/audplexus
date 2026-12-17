@@ -111,6 +111,9 @@ func (s *settingsOnlyStubDB) RestoreAutomaticDownloads(ctx context.Context, ids 
 func (s *settingsOnlyStubDB) GetNextPendingDownload(ctx context.Context) (*database.DownloadQueue, error) {
 	return nil, nil
 }
+func (s *settingsOnlyStubDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter database.DownloadAccountFilter) (*database.DownloadQueue, error) {
+	return nil, nil
+}
 func (s *settingsOnlyStubDB) UpdateDownload(ctx context.Context, i *database.DownloadQueue) error {
 	return nil
 }

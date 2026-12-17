@@ -22,6 +22,61 @@ func createQueueTestBook(t *testing.T, db *SQLiteDB, asin string) *Book {
 	return book
 }
 
+func TestDownloadClaimsSkipPausedAccounts(t *testing.T) {
+	testDownloadClaimsSkipPausedAccounts(t, newTestSQLite(t))
+}
+
+func testDownloadClaimsSkipPausedAccounts(t *testing.T, db Database) {
+	t.Helper()
+	ctx := context.Background()
+	for _, entry := range []struct {
+		asin, account string
+		status        DownloadStatus
+		priority      int
+	}{
+		{"COOLDOWN_PAUSED", "account-a", DownloadStatusPending, 40},
+		{"COOLDOWN_OTHER", "account-b", DownloadStatusPending, 30},
+		{"COOLDOWN_LEGACY", "", DownloadStatusPending, 20},
+		{"COOLDOWN_REORG", "account-a", DownloadStatusReorganize, 10},
+	} {
+		book := &Book{ASIN: entry.asin, Title: entry.asin, Status: BookStatusNew}
+		if err := db.UpsertBook(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.DeleteBook(context.Background(), book.ID); err != nil {
+				t.Errorf("delete test book: %v", err)
+			}
+		})
+		if err := db.SetBookAccount(ctx, entry.asin, entry.account); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: entry.asin, Priority: entry.priority, Status: entry.status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	primaryPaused := DownloadAccountFilter{Available: []string{"account-b"}, Paused: []string{"account-a"}}
+	for _, want := range []string{"COOLDOWN_OTHER", "COOLDOWN_REORG", ""} {
+		item, err := db.GetNextPendingDownloadForAccounts(ctx, primaryPaused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (item == nil) != (want == "") || (item != nil && item.ASIN != want) {
+			t.Fatalf("claim = %+v, want %q", item, want)
+		}
+	}
+	primaryAvailable := DownloadAccountFilter{PrimaryAvailable: true, Paused: []string{"account-a"}}
+	item, err := db.GetNextPendingDownloadForAccounts(ctx, primaryAvailable)
+	if err != nil || item == nil || item.ASIN != "COOLDOWN_LEGACY" {
+		t.Fatalf("legacy claim = %+v, %v", item, err)
+	}
+	item, err = db.GetNextPendingDownloadForAccounts(ctx, DownloadAccountFilter{PrimaryAvailable: true})
+	if err != nil || item == nil || item.ASIN != "COOLDOWN_PAUSED" {
+		t.Fatalf("resumed claim = %+v, %v", item, err)
+	}
+}
+
 func TestEnqueueDownloadAllowsOnlyOneLiveItemPerASIN(t *testing.T) {
 	db := newTestSQLite(t)
 	ctx := context.Background()

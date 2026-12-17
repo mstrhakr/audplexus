@@ -231,6 +231,10 @@ func (p *PostgresDB) EnqueueDownload(ctx context.Context, item *DownloadQueue) e
 }
 
 func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue, error) {
+	return p.GetNextPendingDownloadForAccounts(ctx, DownloadAccountFilter{PrimaryAvailable: true})
+}
+
+func (p *PostgresDB) GetNextPendingDownloadForAccounts(ctx context.Context, filter DownloadAccountFilter) (*DownloadQueue, error) {
 	// Atomically claim the next pending item to prevent duplicate processing.
 	now := time.Now()
 	row := p.db.QueryRowContext(ctx,
@@ -239,6 +243,9 @@ func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue
 		   FROM download_queue dq JOIN books b ON b.id = dq.book_id
 		   WHERE dq.status IN ($1, $2)
 		     AND (dq.status = $2 OR b.exclusion_hold_until <= $6)
+		     AND (dq.status = $2 OR
+		       ($7 AND NOT (b.account_id = ANY($8))) OR
+		       (NOT $7 AND b.account_id = ANY($9)))
 		   ORDER BY dq.priority DESC, dq.created_at ASC
 		   LIMIT 1
 		   FOR UPDATE OF dq, b SKIP LOCKED
@@ -253,7 +260,8 @@ func (p *PostgresDB) GetNextPendingDownload(ctx context.Context) (*DownloadQueue
 		 FROM next_item ni
 		 WHERE dq.id = ni.id
 		 RETURNING dq.id, dq.book_id, dq.asin, dq.priority, dq.status, dq.progress, dq.error, dq.started_at, dq.completed_at, dq.created_at, dq.updated_at`,
-		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusActive, DownloadStatusReorganizing, now, now.Unix())
+		DownloadStatusPending, DownloadStatusReorganize, DownloadStatusActive, DownloadStatusReorganizing, now, now.Unix(),
+		filter.PrimaryAvailable, pq.Array(append([]string{}, filter.Paused...)), pq.Array(append([]string{}, filter.Available...)))
 
 	var d DownloadQueue
 	if err := row.Scan(&d.ID, &d.BookID, &d.ASIN, &d.Priority, &d.Status, &d.Progress,
