@@ -757,7 +757,7 @@ func (s *SyncService) runSync(ctx context.Context, mode SyncMode) (int, error) {
 	syncRecord.CompletedAt = &finished
 	syncRecord.BooksAdded = added
 	syncRecord.Status = s.overallStatus()
-	if syncRecord.Status == "failed" {
+	if syncRecord.Status == "failed" || syncRecord.Status == "partial" {
 		syncRecord.Error = s.collectErrors()
 	}
 	_ = s.db.UpdateSync(ctx, syncRecord)
@@ -1063,9 +1063,7 @@ func (s *SyncService) syncTargets() []EnabledAccount {
 				out = append(out, a)
 			}
 		}
-		if len(out) > 0 {
-			return out
-		}
+		return out
 	}
 	if s.client != nil {
 		return []EnabledAccount{{ID: "", Client: s.client}}

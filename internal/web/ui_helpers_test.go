@@ -1,16 +1,43 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mstrhakr/audplexus/internal/database"
+	"github.com/mstrhakr/audplexus/internal/library"
 )
+
+func TestDownloadsShowsAccountCooldowns(t *testing.T) {
+	s := &Server{router: gin.New()}
+	s.setupTemplates()
+	until := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
+	data := gin.H{
+		"ActiveTab": "waiting", "CompletedWindow": "24h",
+		"Active": []database.DownloadQueue{}, "Pending": []database.DownloadQueue{},
+		"Complete": []database.DownloadQueue{}, "RecentErrors": []database.DownloadQueue{},
+		"AccountCooldowns": []library.AudibleAccountCooldown{
+			{Name: "<Account>", Until: &until, Reason: "rate_limit"},
+			{Name: "Blocked", Reason: "storage_error"},
+		},
+	}
+	var out bytes.Buffer
+	if err := s.router.HTMLRender.(*multiRender).templates["downloads.html"].ExecuteTemplate(&out, "content", data); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"&lt;Account&gt;", "Dec 17, 2026 15:30 UTC", "cooldown state is unavailable"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("downloads page missing %q", want)
+		}
+	}
+}
 
 type dashboardCompletionsDB struct {
 	database.StubDB
@@ -205,11 +232,11 @@ func TestFilterCompletedByWindow(t *testing.T) {
 	completedAt := func(h int) *time.Time { t := hoursAgo(h); return &t }
 
 	rows := []database.DownloadQueue{
-		{ASIN: "recent", CompletedAt: completedAt(1)},       // 1h ago
-		{ASIN: "yesterday", CompletedAt: completedAt(23)},   // just under 24h
-		{ASIN: "two-days", CompletedAt: completedAt(48)},    // 2 days
+		{ASIN: "recent", CompletedAt: completedAt(1)},         // 1h ago
+		{ASIN: "yesterday", CompletedAt: completedAt(23)},     // just under 24h
+		{ASIN: "two-days", CompletedAt: completedAt(48)},      // 2 days
 		{ASIN: "ten-days", CompletedAt: completedAt(10 * 24)}, // 10 days
-		{ASIN: "old", CompletedAt: completedAt(45 * 24)},    // 45 days
+		{ASIN: "old", CompletedAt: completedAt(45 * 24)},      // 45 days
 		// CompletedAt nil → falls back to UpdatedAt
 		{ASIN: "legacy-recent", UpdatedAt: hoursAgo(2)},
 	}
@@ -247,11 +274,11 @@ func TestFirstRunGate(t *testing.T) {
 	s := &Server{db: db} // onboarded setting absent → isFirstRun = true
 
 	tests := []struct {
-		name           string
-		method         string
-		path           string
-		wantStatus     int
-		wantLocation   string
+		name         string
+		method       string
+		path         string
+		wantStatus   int
+		wantLocation string
 	}{
 		{name: "GET /", method: http.MethodGet, path: "/", wantStatus: http.StatusSeeOther, wantLocation: "/setup"},
 		{name: "GET /library", method: http.MethodGet, path: "/library", wantStatus: http.StatusSeeOther, wantLocation: "/setup"},

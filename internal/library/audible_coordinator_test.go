@@ -36,6 +36,7 @@ func TestAudibleCoordinatorPersistsOnlyReadableSignedRateLimits(t *testing.T) {
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.test/1.0/library", nil)
 	req.Header.Set("x-adp-signature", "test")
+	req.Header.Set("Accept", "application/json")
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +64,23 @@ func TestAudibleCoordinatorPersistsOnlyReadableSignedRateLimits(t *testing.T) {
 	unsigned.Header = make(http.Header)
 	if _, err := transport.RoundTrip(unsigned); err != nil || requests != 2 {
 		t.Fatalf("unsigned request: requests=%d error=%v", requests, err)
+	}
+	cdn := req.Clone(ctx)
+	cdn.Header = req.Header.Clone()
+	cdn.Header.Set("Accept", "audio/mpeg, audio/x-m4a, audio/aax, */*")
+	if _, err := transport.RoundTrip(cdn); err != nil || requests != 3 {
+		t.Fatalf("signed CDN request: requests=%d error=%v", requests, err)
+	}
+	otherHost, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://cdn.example.test/file", nil)
+	otherHost.Header = req.Header.Clone()
+	if _, err := transport.RoundTrip(otherHost); !errors.Is(err, audible.ErrRateLimited) || requests != 3 {
+		t.Fatalf("redirected API request: requests=%d error=%v", requests, err)
+	}
+	activation := req.Clone(ctx)
+	activation.Header = req.Header.Clone()
+	activation.Header.Del("Accept")
+	if _, err := transport.RoundTrip(activation); err != nil || requests != 4 {
+		t.Fatalf("signed activation request: requests=%d error=%v", requests, err)
 	}
 }
 
@@ -100,8 +118,73 @@ func TestAudibleCoordinatorWaitHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestAudibleCoordinatorPacesAccountRequests(t *testing.T) {
+	c, err := newAudibleCoordinator(context.Background(), database.NewStubDB(), "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := c.wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second request was not paced: %v", err)
+	}
+}
+
 type audibleFailingSettingsDB struct {
 	*database.StubDB
+}
+
+type audibleBlockingSettingsDB struct {
+	*database.StubDB
+	started chan struct{}
+	release chan struct{}
+}
+
+func (db *audibleBlockingSettingsDB) SetSetting(ctx context.Context, key, value string) error {
+	close(db.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-db.release:
+		return db.StubDB.SetSetting(ctx, key, value)
+	}
+}
+
+func TestAudibleCoordinatorWaitCancelsDuringPersistence(t *testing.T) {
+	db := &audibleBlockingSettingsDB{
+		StubDB:  database.NewStubDB(),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	c, err := newAudibleCoordinator(context.Background(), db, "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.recordRateLimit(context.Background(), "60") }()
+	<-db.started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- c.wait(ctx) }()
+	select {
+	case err = <-waitDone:
+	case <-time.After(time.Second):
+		close(db.release)
+		<-done
+		t.Fatal("wait did not honor cancellation while persistence was blocked")
+	}
+	close(db.release)
+	if writeErr := <-done; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait during persistence = %v", err)
+	}
 }
 
 func (db *audibleFailingSettingsDB) SetSetting(context.Context, string, string) error {
@@ -127,6 +210,7 @@ func TestAudibleCoordinatorNeverShortensActiveCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := c.recordRateLimit(context.Background(), "3600"); err != nil {
 		t.Fatal(err)
 	}
@@ -136,5 +220,21 @@ func TestAudibleCoordinatorNeverShortensActiveCooldown(t *testing.T) {
 	}
 	if !c.state.Until.Equal(first) {
 		t.Fatalf("later response shortened cooldown from %v to %v", first, c.state.Until)
+	}
+}
+
+func TestAudibleCoordinatorResetsBackoffAfterSuccessfulRequest(t *testing.T) {
+	db := database.NewStubDB()
+	c, err := newAudibleCoordinator(context.Background(), db, "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.state = audibleCooldownState{Until: time.Now().Add(-time.Minute), Failures: 4}
+	if err := c.recordSuccess(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := newAudibleCoordinator(context.Background(), db, "account")
+	if err != nil || restored.state.Failures != 0 || !restored.state.Until.IsZero() {
+		t.Fatalf("restored state after success = %+v, %v", restored.state, err)
 	}
 }

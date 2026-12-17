@@ -806,6 +806,29 @@
                 renderSnapshotItems(d);
                 syncPipelineCountsFromSnapshot(d);
                 renderQueuePauseState(!!d.queue_paused, d.queue_pause_reason || '');
+                var cooldowns = document.getElementById('audible-cooldowns');
+                if (cooldowns) {
+                    cooldowns.replaceChildren();
+                    (d.account_cooldowns || []).forEach(function(account) {
+                        var row = document.createElement('div');
+                        var name = document.createElement('strong');
+                        name.textContent = account.name + ': ';
+                        row.appendChild(name);
+                        var message = 'Audible requests paused because cooldown state is unavailable; check the logs and database.';
+                        if (account.reason === 'saving') {
+                            message = 'Audible requests paused while cooldown state is saved.';
+                        }
+                        if (account.reason === 'rate_limit') {
+                            var until = new Date(account.until);
+                            message = isNaN(until.getTime())
+                                ? 'Audible rate limit; requests are temporarily paused.'
+                                : 'Audible rate limit; requests resume after ' + until.toLocaleString() + '.';
+                        }
+                        row.appendChild(document.createTextNode(message));
+                        cooldowns.appendChild(row);
+                    });
+                    cooldowns.style.display = cooldowns.childElementCount ? '' : 'none';
+                }
                 return;
             }
 
@@ -860,6 +883,11 @@
                 adjActive(-1);
                 adj('stat-failed-dl', 1);
             }
+            if (d.type === 'deferred') {
+                adjActive(-1);
+                adj('stat-pending-dl', 1);
+                adj('pending-count', 1);
+            }
 
             // --- Library row status badge updates ---
             var badge = document.getElementById('status-book-' + d.book_id);
@@ -870,7 +898,7 @@
 
                 if (isLibraryCancelableStage(stage)) {
                     setLibraryRowCancelState(d.book_id, d.asin, true);
-                } else if (stage === 'complete' || stage === 'failed') {
+                } else if (stage === 'complete' || stage === 'failed' || stage === 'queued') {
                     setLibraryRowCancelState(d.book_id, d.asin, false);
                 }
             }
@@ -971,6 +999,24 @@
                         '<span class="badge ' + bClass + '">' + escHTML(stageText) +
                         (!isWaiting && !isFinalizing && pct > 0 ? ' ' + pct + '%' : '') +
                         '</span>' + cancelBtn + '</div>' + details + bottomEl;
+                } else if (d.type === 'deferred') {
+                    clearStageRateState(d.asin);
+                    if (card) card.remove();
+                    var pendingBody = document.getElementById('pending-body');
+                    if (pendingBody && d.queue_id && !document.getElementById('pending-' + d.asin)) {
+                        var emptyPending = document.getElementById('pending-empty');
+                        if (emptyPending) emptyPending.remove();
+                        var waitingRow = document.createElement('tr');
+                        waitingRow.id = 'pending-' + d.asin;
+                        waitingRow.innerHTML = '<td>' + escHTML(d.title || d.asin) +
+                            '</td><td class="cell-mono">' + escHTML(d.asin) +
+                            '</td><td class="cell-mono">' + escHTML(String(d.priority || 0)) +
+                            '</td><td class="cell-mono">Waiting for cooldown</td><td class="col-actions">' +
+                            '<button hx-post="/api/downloads/cancel/' + escHTML(String(d.queue_id)) +
+                            '" hx-swap="none" hx-on::after-request="if(event.detail.successful) this.closest(\'tr\').remove()" class="btn btn-small btn-danger">Cancel</button></td>';
+                        pendingBody.insertBefore(waitingRow, pendingBody.firstChild);
+                        if (window.htmx) window.htmx.process(waitingRow);
+                    }
                 } else if (d.type === 'complete') {
                     clearStageRateState(d.asin);
                     if (card) card.remove();

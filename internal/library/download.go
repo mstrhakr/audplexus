@@ -31,13 +31,14 @@ var dlLog = logging.Component("download")
 // AccountManager wired it routes to the owning account's client (falling back
 // to the primary account for legacy/unstamped books); without one it returns
 // the single configured client.
-func (dm *DownloadManager) clientForASIN(ctx context.Context, asin string) *audible.Client {
+func (dm *DownloadManager) clientForASIN(ctx context.Context, asin string) (*audible.Client, error) {
 	if dm.accounts != nil {
-		if c := dm.accounts.ClientForBook(ctx, asin); c != nil {
-			return c
-		}
+		return dm.accounts.clientForBook(ctx, asin)
 	}
-	return dm.client
+	if dm.client == nil {
+		return nil, fmt.Errorf("no Audible client available")
+	}
+	return dm.client, nil
 }
 
 // SetAccountManager wires the multi-account manager for per-book download
@@ -50,7 +51,7 @@ type DownloadManager struct {
 	db          database.Database
 	client      *audible.Client
 	ffmpeg      *audio.FFmpeg
-	audnexus    *audnexus.Client
+	audnexus    metadataEnricher
 	organizer   *organizer.PlexOrganizer
 	libraryDir  string
 	downloadDir string
@@ -121,6 +122,10 @@ type DownloadManager struct {
 	convertingASINs map[string]struct{}
 }
 
+type metadataEnricher interface {
+	EnrichMetadata(context.Context, *database.Book) (*audnexus.EnrichedBook, error)
+}
+
 // PipelineStateItem is a live in-memory view of one item in the pipeline.
 type PipelineStateItem struct {
 	ASIN         string    `json:"asin"`
@@ -146,11 +151,12 @@ type WorkerPoolSnapshot struct {
 
 // PipelineSnapshot is the full runtime snapshot consumed by the web UI.
 type PipelineSnapshot struct {
-	Type             string               `json:"type"`
-	Pools            []WorkerPoolSnapshot `json:"pools"`
-	Items            []PipelineStateItem  `json:"items"`
-	QueuePaused      bool                 `json:"queue_paused"`
-	QueuePauseReason string               `json:"queue_pause_reason,omitempty"`
+	Type             string                   `json:"type"`
+	Pools            []WorkerPoolSnapshot     `json:"pools"`
+	Items            []PipelineStateItem      `json:"items"`
+	QueuePaused      bool                     `json:"queue_paused"`
+	QueuePauseReason string                   `json:"queue_pause_reason,omitempty"`
+	AccountCooldowns []AudibleAccountCooldown `json:"account_cooldowns,omitempty"`
 }
 
 // QueueState reports whether downloads are paused and why.
@@ -240,15 +246,39 @@ func (dm *DownloadManager) registerActiveCancel(asin string, cancel context.Canc
 // stored entry still matches the token returned by registerActiveCancel.
 // This guards against a late defer from a previous stage clobbering the
 // current stage's entry.
-func (dm *DownloadManager) unregisterActiveCancel(asin string, tok cancelToken) {
+func (dm *DownloadManager) unregisterActiveCancel(asin string, tok cancelToken) bool {
 	if asin == "" || tok == 0 {
-		return
+		return false
 	}
 	dm.cancelMu.Lock()
+	defer dm.cancelMu.Unlock()
 	if cur, ok := dm.activeCancels[asin]; ok && cur.token == tok {
 		delete(dm.activeCancels, asin)
+		return true
 	}
-	dm.cancelMu.Unlock()
+	return false
+}
+
+func (dm *DownloadManager) beginRateLimitRequeue(asin string, tok cancelToken) chan struct{} {
+	dm.cancelMu.Lock()
+	defer dm.cancelMu.Unlock()
+	entry, ok := dm.activeCancels[asin]
+	if !ok || entry.token != tok {
+		return nil
+	}
+	entry.requeueDone = make(chan struct{})
+	dm.activeCancels[asin] = entry
+	return entry.requeueDone
+}
+
+func (dm *DownloadManager) finishRateLimitRequeue(asin string, tok cancelToken, done chan struct{}) {
+	dm.cancelMu.Lock()
+	defer dm.cancelMu.Unlock()
+	entry, ok := dm.activeCancels[asin]
+	if ok && entry.token == tok {
+		delete(dm.activeCancels, asin)
+	}
+	close(done)
 }
 
 // CancelActiveDownload aborts the in-flight pipeline stage for the given
@@ -259,25 +289,33 @@ func (dm *DownloadManager) CancelActiveDownload(asin string) bool {
 	if asin == "" {
 		return false
 	}
-	dm.cancelMu.Lock()
-	entry, ok := dm.activeCancels[asin]
-	if ok {
+	for {
+		dm.cancelMu.Lock()
+		entry, ok := dm.activeCancels[asin]
+		if !ok {
+			dm.cancelMu.Unlock()
+			return false
+		}
+		if entry.requeueDone != nil {
+			done := entry.requeueDone
+			dm.cancelMu.Unlock()
+			<-done
+			continue
+		}
 		delete(dm.activeCancels, asin)
+		dm.cancelMu.Unlock()
+		entry.cancel()
+		return true
 	}
-	dm.cancelMu.Unlock()
-	if !ok {
-		return false
-	}
-	entry.cancel()
-	return true
 }
 
 // activeCancel pairs a registered CancelFunc with a generation token so
 // unregisterActiveCancel only deletes its own entry, never one belonging
 // to a later pipeline stage for the same ASIN.
 type activeCancel struct {
-	token  cancelToken
-	cancel context.CancelFunc
+	token       cancelToken
+	cancel      context.CancelFunc
+	requeueDone chan struct{}
 }
 
 // pipelineItem represents work moving through the pipeline stages.
@@ -309,7 +347,16 @@ type DownloadEvent struct {
 	Speed        float64 `json:"speed,omitempty"` // bytes per second
 	QueueDepth   int     `json:"queue_depth,omitempty"`
 	QueueItem    bool    `json:"queue_item,omitempty"`
+	QueueID      int64   `json:"queue_id,omitempty"`
+	Priority     int     `json:"priority,omitempty"`
 	Error        string  `json:"error,omitempty"`
+}
+
+func (dm *DownloadManager) AccountCooldowns() []AudibleAccountCooldown {
+	if dm.accounts == nil {
+		return nil
+	}
+	return dm.accounts.Cooldowns()
 }
 
 // Pause stops workers from claiming new queue items.
@@ -579,6 +626,7 @@ func (dm *DownloadManager) PipelineSnapshot(ctx context.Context) PipelineSnapsho
 		Type:             "pool_state",
 		QueuePaused:      queue.Paused,
 		QueuePauseReason: queue.Reason,
+		AccountCooldowns: dm.AccountCooldowns(),
 		Pools: []WorkerPoolSnapshot{
 			{
 				ID:         "download",
@@ -674,7 +722,7 @@ func (dm *DownloadManager) updatePipelineState(event DownloadEvent) {
 	}
 
 	switch event.Type {
-	case "failed", "complete", "cancelled":
+	case "failed", "complete", "cancelled", "deferred":
 		clear()
 		return
 	}
@@ -908,7 +956,13 @@ func (dm *DownloadManager) downloadWorker(ctx context.Context, workerID int) {
 			return
 		default:
 			// Get next pending download from database
-			item, err := dm.db.GetNextPendingDownload(ctx)
+			var item *database.DownloadQueue
+			var err error
+			if dm.accounts == nil {
+				item, err = dm.db.GetNextPendingDownload(ctx)
+			} else {
+				item, err = dm.db.GetNextPendingDownloadForAccounts(ctx, dm.accounts.downloadAccountFilter())
+			}
 			if err != nil {
 				log.Error().Err(err).Msg("failed to get next download")
 				time.Sleep(5 * time.Second)
@@ -980,6 +1034,17 @@ func (dm *DownloadManager) failItem(ctx context.Context, item *database.Download
 	_ = dm.db.UpdateBookStatus(ctx, item.BookID, database.BookStatusFailed)
 	dm.emit(DownloadEvent{ASIN: item.ASIN, BookID: item.BookID, Title: title, Type: "failed", Stage: "downloading", Error: err.Error()})
 	dm.pauseForPermissionError(err, "processing downloads")
+}
+
+func (dm *DownloadManager) deferRateLimitedDownload(item *database.DownloadQueue, title string, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := dm.db.RequeueRateLimitedDownload(ctx, item, reason); err != nil {
+		dlLog.Error().Err(err).Int64("queue_id", item.ID).Msg("failed to preserve rate-limited download")
+		dm.Pause("failed to preserve a rate-limited download; check database and restart")
+		return
+	}
+	dm.emit(DownloadEvent{ASIN: item.ASIN, BookID: item.BookID, Title: title, Type: "deferred", Stage: "queued", Error: reason, QueueID: item.ID, Priority: item.Priority})
 }
 
 // downloadInfo holds the decryption keys saved alongside the downloaded file.
@@ -1088,7 +1153,11 @@ func (dm *DownloadManager) decryptBook(ctx context.Context, item *pipelineItem, 
 		}
 	} else {
 		// Need activation bytes for AAX — use the book's owning account.
-		activationResp, err := dm.clientForASIN(ctx, asin).GetActivationBytes(ctx)
+		client, err := dm.clientForASIN(ctx, asin)
+		if err != nil {
+			return "", err
+		}
+		activationResp, err := client.GetActivationBytes(ctx)
 		if err != nil {
 			return "", fmt.Errorf("get activation bytes: %w", err)
 		}

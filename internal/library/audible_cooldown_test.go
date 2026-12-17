@@ -15,8 +15,6 @@ func TestAudibleCooldownServerGuidance(t *testing.T) {
 	}{
 		{"seconds", "7200", now.Add(2 * time.Hour)},
 		{"date", "Thu, 17 Dec 2026 15:00:00 GMT", now.Add(3 * time.Hour)},
-		{"zero", "0", now},
-		{"past date", "Wed, 16 Dec 2026 12:00:00 GMT", now},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -33,7 +31,7 @@ func TestAudibleCooldownServerGuidance(t *testing.T) {
 
 func TestAudibleCooldownFallbackAndOverflow(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	for _, header := range []string{"", "invalid", "-10"} {
+	for _, header := range []string{"", "invalid", "-10", "0", "Wed, 16 Dec 2026 12:00:00 GMT"} {
 		first, err := audibleCooldownDeadline(now, header, 1, func(n int64) int64 { return n - 1 })
 		if err != nil || !first.Equal(now.Add(time.Minute)) {
 			t.Fatalf("first fallback for %q = %v, %v", header, first, err)

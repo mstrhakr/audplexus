@@ -17,6 +17,11 @@
     <div id="queue-paused-banner" class="queue-paused-banner" {{if not .QueuePaused}}style="display:none"{{end}}>
         <strong>Queue paused:</strong> <span id="queue-paused-reason">{{.QueuePauseReason}}</span>
     </div>
+    <div id="audible-cooldowns" class="queue-paused-banner" {{if not .AccountCooldowns}}style="display:none"{{end}}>
+        {{range .AccountCooldowns}}
+        <div><strong>{{.Name}}:</strong> {{if eq .Reason "storage_error"}}Audible requests paused because cooldown state is unavailable; check the logs and database.{{else if eq .Reason "saving"}}Audible requests paused while cooldown state is saved.{{else}}Audible rate limit; requests resume after {{.Until.Format "Jan 2, 2006 15:04 MST"}}.{{end}}</div>
+        {{end}}
+    </div>
 
     {{/* Worker Pools — kept from the live app (DesignSystem omitted these
          but they're useful operationally so we don't drop them).

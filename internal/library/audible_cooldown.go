@@ -21,13 +21,17 @@ func audibleCooldownDeadline(now time.Time, retryAfter string, failures int, jit
 	value := strings.TrimSpace(retryAfter)
 	if value != "" {
 		if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
-			// A persisted timestamp must be representable by the database and
-			// RFC3339; refusing an impossible deadline is safer than retrying early.
-			maxSeconds := uint64(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix() - now.Unix())
-			if seconds > maxSeconds {
-				return time.Time{}, fmt.Errorf("Retry-After exceeds the supported timestamp range")
+			if seconds == 0 {
+				value = ""
+			} else {
+				// A persisted timestamp must be representable by the database and
+				// RFC3339; refusing an impossible deadline is safer than retrying early.
+				maxSeconds := uint64(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix() - now.Unix())
+				if seconds > maxSeconds {
+					return time.Time{}, fmt.Errorf("Retry-After exceeds the supported timestamp range")
+				}
+				return time.Unix(now.Unix()+int64(seconds), int64(now.Nanosecond())).UTC(), nil
 			}
-			return time.Unix(now.Unix()+int64(seconds), int64(now.Nanosecond())).UTC(), nil
 		} else if allDecimalDigits(value) {
 			return time.Time{}, fmt.Errorf("Retry-After exceeds the supported timestamp range")
 		}
@@ -35,7 +39,7 @@ func audibleCooldownDeadline(now time.Time, retryAfter string, failures int, jit
 			if deadline.After(now) {
 				return deadline.UTC(), nil
 			}
-			return now.UTC(), nil
+			value = ""
 		}
 	}
 

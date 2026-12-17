@@ -107,6 +107,12 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 		cancelItem()
 	}()
 
+	client, err := dm.clientForASIN(itemCtx, item.ASIN)
+	if err != nil {
+		dm.failItem(ctx, item, bookTitle, err)
+		return
+	}
+
 	// Start metadata lookup immediately. Use the parent worker ctx (not
 	// itemCtx) so the in-flight audnexus calls survive a stall-watchdog
 	// cancel of the download and remain available to decrypt/process,
@@ -117,6 +123,7 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 	now := time.Now()
 	item.Status = database.DownloadStatusActive
 	item.StartedAt = &now
+	item.Error = ""
 	if err := dm.db.UpdateDownload(itemCtx, item); err != nil {
 		asinLog.Warn().Err(err).Msg("failed to persist download active status")
 	}
@@ -187,11 +194,32 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 		},
 	}
 
-	bytesWritten, err := dm.clientForASIN(itemCtx, item.ASIN).DownloadBookWithOptions(
+	bytesWritten, err := client.DownloadBookWithOptions(
 		itemCtx, item.ASIN, writer, audible.WithDownloadIdleTimeout(downloadStallTimeout))
-	cancelItem()
-
 	if err != nil {
+		var storageErr *audibleCooldownStorageError
+		isRateFailure := dm.accounts != nil && (errors.Is(err, audible.ErrRateLimited) || errors.As(err, &storageErr))
+		if isRateFailure {
+			if done := dm.beginRateLimitRequeue(item.ASIN, cancelTok); done != nil {
+				defer dm.finishRateLimitRequeue(item.ASIN, cancelTok, done)
+				cancelItem()
+				reason := "Audible rate limit; waiting for account cooldown"
+				if storageErr != nil {
+					reason = "Audible requests paused: cooldown state could not be saved or loaded"
+					asinLog.Error().Err(storageErr).Msg("Audible cooldown storage failure")
+				} else {
+					asinLog.Warn().Msg("Audible rate limited; preserving download for retry")
+				}
+				writer.Cleanup()
+				dm.cleanupDownloadFiles(item.ASIN)
+				dm.deferRateLimitedDownload(item, bookTitle, reason)
+				return
+			}
+		}
+		if isRateFailure && ctx.Err() == nil {
+			err = fmt.Errorf("cancelled by user")
+		}
+		cancelItem()
 		// Distinguish a watchdog-initiated stall cancel from a real network
 		// error or a parent-context cancel (queue paused / shutdown) so the
 		// user-facing message is accurate.
@@ -207,6 +235,7 @@ func (dm *DownloadManager) handleDownloadStage(ctx context.Context, item *databa
 		dm.failItem(ctx, item, bookTitle, err)
 		return
 	}
+	cancelItem()
 	elapsed := time.Since(downloadStart)
 	asinLog.Info().
 		Str("size", formatBytes(bytesWritten)).

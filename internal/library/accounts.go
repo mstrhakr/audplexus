@@ -3,7 +3,9 @@ package library
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mstrhakr/audplexus/internal/crypto"
@@ -28,17 +30,19 @@ type AccountManager struct {
 	// always provides one.
 	box *crypto.Box
 
-	mu      sync.RWMutex
-	clients map[string]*audible.Client // keyed by account id
-	names   map[string]string          // display names, keyed by account id
-	order   []string                   // account ids in stable creation order
+	reloadMu     sync.Mutex
+	mu           sync.RWMutex
+	clients      map[string]*audible.Client // keyed by account id
+	coordinators map[string]*audibleCoordinator
+	names        map[string]string // display names, keyed by account id
+	order        []string          // account ids in stable creation order
 }
 
 // NewAccountManager builds a manager and loads all enabled accounts from the
 // DB. A load error for an individual account is logged and skipped so one bad
 // row never blocks the others.
 func NewAccountManager(ctx context.Context, db database.Database, box *crypto.Box) *AccountManager {
-	m := &AccountManager{db: db, box: box, clients: map[string]*audible.Client{}}
+	m := &AccountManager{db: db, box: box, clients: map[string]*audible.Client{}, coordinators: map[string]*audibleCoordinator{}}
 	if err := m.Reload(ctx); err != nil {
 		log.Warn().Err(err).Msg("account manager: initial load failed")
 	}
@@ -48,6 +52,8 @@ func NewAccountManager(ctx context.Context, db database.Database, box *crypto.Bo
 // Reload rebuilds the in-memory client set from the DB. Safe to call after any
 // mutation to the audible_accounts table.
 func (m *AccountManager) Reload(ctx context.Context) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	accounts, err := m.db.ListEnabledAudibleAccounts(ctx)
 	if err != nil {
 		return fmt.Errorf("list enabled audible accounts: %w", err)
@@ -58,7 +64,7 @@ func (m *AccountManager) Reload(ctx context.Context) error {
 	order := make([]string, 0, len(accounts))
 	for i := range accounts {
 		a := accounts[i]
-		client, err := m.buildAccountClient(&a)
+		client, err := m.buildAccountClient(ctx, &a)
 		if err != nil {
 			log.Warn().Err(err).Str("account_id", a.ID).Str("name", a.DisplayName).
 				Msg("account manager: skipping account that failed to build")
@@ -94,14 +100,31 @@ func (m *AccountManager) Reload(ctx context.Context) error {
 
 // buildAccountClient constructs a client for one account, decrypting and
 // setting its credentials (if present) and marketplace.
-func (m *AccountManager) buildAccountClient(a *database.AudibleAccount) (*audible.Client, error) {
+func (m *AccountManager) buildAccountClient(ctx context.Context, a *database.AudibleAccount) (*audible.Client, error) {
 	mp := audible.MarketplaceUS
 	if a.Marketplace != "" {
 		if found, ok := audible.GetMarketplace(a.Marketplace); ok {
 			mp = found
 		}
 	}
-	client := audible.NewClient(mp)
+	m.mu.Lock()
+	coordinator := m.coordinators[a.ID]
+	if coordinator == nil {
+		var err error
+		coordinator, err = newAudibleCoordinator(ctx, m.db, a.ID)
+		if err != nil {
+			log.Error().Err(err).Str("account_id", a.ID).Msg("account manager: Audible requests blocked because cooldown state could not be loaded")
+			coordinator = makeAudibleCoordinator(m.db, a.ID)
+			coordinator.storageErr = err
+		}
+		m.coordinators[a.ID] = coordinator
+	}
+	m.mu.Unlock()
+	transport := &audibleCoordinatedTransport{base: http.DefaultTransport, coordinator: coordinator}
+	client := audible.NewClientWithHTTP(mp, &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+	})
 	if len(a.Credentials) > 0 {
 		blob := a.Credentials
 		if m.box != nil {
@@ -118,6 +141,42 @@ func (m *AccountManager) buildAccountClient(a *database.AudibleAccount) (*audibl
 	return client, nil
 }
 
+func (m *AccountManager) downloadAccountFilter() database.DownloadAccountFilter {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	filter := database.DownloadAccountFilter{}
+	now := time.Now()
+	for i, id := range m.order {
+		until, err, pending := m.coordinators[id].status()
+		available := err == nil && !pending && !until.After(now)
+		if available {
+			filter.Available = append(filter.Available, id)
+		} else {
+			filter.Paused = append(filter.Paused, id)
+		}
+		if i == 0 {
+			filter.PrimaryAvailable = available
+		}
+	}
+	return filter
+}
+
+func (m *AccountManager) clientForBook(ctx context.Context, asin string) (*audible.Client, error) {
+	accountID, err := m.db.GetBookAccount(ctx, asin)
+	if err != nil {
+		return nil, fmt.Errorf("resolve book account: %w", err)
+	}
+	if accountID != "" {
+		if client := m.ClientForAccount(accountID); client != nil {
+			return client, nil
+		}
+	}
+	if client := m.Primary(); client != nil {
+		return client, nil
+	}
+	return nil, fmt.Errorf("no enabled Audible account available")
+}
+
 // ClientForAccount returns the client for a specific account id, or nil if the
 // account isn't loaded (disabled, deleted, or failed to build).
 func (m *AccountManager) ClientForAccount(accountID string) *audible.Client {
@@ -131,13 +190,11 @@ func (m *AccountManager) ClientForAccount(accountID string) *audible.Client {
 // it falls back to the primary account. Returns nil only when no usable
 // account exists at all.
 func (m *AccountManager) ClientForBook(ctx context.Context, asin string) *audible.Client {
-	accountID, _ := m.db.GetBookAccount(ctx, asin)
-	if accountID != "" {
-		if c := m.ClientForAccount(accountID); c != nil {
-			return c
-		}
+	client, err := m.clientForBook(ctx, asin)
+	if err != nil {
+		log.Warn().Err(err).Str("asin", asin).Msg("account manager: failed to resolve book account")
 	}
-	return m.Primary()
+	return client
 }
 
 // Primary returns the first loaded account's client (stable creation order), or
@@ -169,6 +226,41 @@ type EnabledAccount struct {
 	ID     string
 	Name   string
 	Client *audible.Client
+}
+
+// AudibleAccountCooldown describes a temporarily paused account without credentials.
+type AudibleAccountCooldown struct {
+	AccountID string     `json:"account_id"`
+	Name      string     `json:"name"`
+	Until     *time.Time `json:"until,omitempty"`
+	Reason    string     `json:"reason"`
+}
+
+func (m *AccountManager) Cooldowns() []AudibleAccountCooldown {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []AudibleAccountCooldown
+	now := time.Now()
+	for _, id := range m.order {
+		until, err, pending := m.coordinators[id].status()
+		if err == nil && !pending && !until.After(now) {
+			continue
+		}
+		name := m.names[id]
+		if name == "" {
+			name = "Audible Account"
+		}
+		cooldown := AudibleAccountCooldown{AccountID: id, Name: name, Reason: "rate_limit"}
+		if err != nil {
+			cooldown.Reason = "storage_error"
+		} else if pending {
+			cooldown.Reason = "saving"
+		} else {
+			cooldown.Until = &until
+		}
+		out = append(out, cooldown)
+	}
+	return out
 }
 
 // EnabledAccounts returns all loaded accounts in stable order. Sync iterates

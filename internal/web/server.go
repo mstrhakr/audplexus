@@ -2094,6 +2094,7 @@ func (s *Server) handleDownloads(c *gin.Context) {
 		"QueuePaused":         queueState.Paused,
 		"QueuePauseReason":    queueState.Reason,
 		"QueuePausedAt":       queueState.PausedAt,
+		"AccountCooldowns":    s.downloads.AccountCooldowns(),
 		"Page":                "pipeline",
 		"ActiveTab":           tab,
 		"CompletedWindow":     window,
@@ -3373,6 +3374,9 @@ func (s *Server) handleCancelByASIN(c *gin.Context) {
 
 	cancelledRows := 0
 
+	// Wait for any rate-limit requeue transition before looking for pending rows.
+	activeCancelled := s.downloads.CancelActiveDownload(asin)
+
 	pendingStatus := database.DownloadStatusPending
 	pendingRows, err := s.db.ListDownloads(ctx, &pendingStatus)
 	if err != nil {
@@ -3402,10 +3406,6 @@ func (s *Server) handleCancelByASIN(c *gin.Context) {
 			cancelledRows++
 		}
 	}
-
-	// Conversion and some in-flight stages may not have an active download row,
-	// so always attempt active cancellation by ASIN.
-	activeCancelled := s.downloads.CancelActiveDownload(asin)
 
 	if cancelledRows == 0 && !activeCancelled {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no active or queued work for that asin"})

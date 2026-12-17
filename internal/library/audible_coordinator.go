@@ -25,6 +25,16 @@ type audibleCooldownError struct {
 	until time.Time
 }
 
+type audibleCooldownStorageError struct {
+	err error
+}
+
+func (e *audibleCooldownStorageError) Error() string {
+	return fmt.Sprintf("Audible cooldown storage unavailable: %v", e.err)
+}
+
+func (e *audibleCooldownStorageError) Unwrap() error { return e.err }
+
 func (e *audibleCooldownError) Error() string {
 	return fmt.Sprintf("Audible rate limit: account paused until %s", e.until.Format(time.RFC3339))
 }
@@ -40,10 +50,18 @@ type audibleCoordinator struct {
 	state      audibleCooldownState
 	nextStart  time.Time
 	storageErr error
+	pending    chan struct{}
+	persist    chan struct{}
+}
+
+func makeAudibleCoordinator(db database.Database, accountID string) *audibleCoordinator {
+	c := &audibleCoordinator{db: db, key: "audible_cooldown_" + accountID, persist: make(chan struct{}, 1)}
+	c.persist <- struct{}{}
+	return c
 }
 
 func newAudibleCoordinator(ctx context.Context, db database.Database, accountID string) (*audibleCoordinator, error) {
-	c := &audibleCoordinator{db: db, key: "audible_cooldown_" + accountID}
+	c := makeAudibleCoordinator(db, accountID)
 	raw, err := db.GetSetting(ctx, c.key)
 	if err != nil {
 		return nil, fmt.Errorf("load Audible cooldown: %w", err)
@@ -68,7 +86,17 @@ func (c *audibleCoordinator) wait(ctx context.Context) error {
 		if c.storageErr != nil {
 			err := c.storageErr
 			c.mu.Unlock()
-			return fmt.Errorf("Audible cooldown storage unavailable: %w", err)
+			return &audibleCooldownStorageError{err: err}
+		}
+		if c.pending != nil {
+			pending := c.pending
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-pending:
+				continue
+			}
 		}
 		now := time.Now()
 		if c.state.Until.After(now) {
@@ -94,8 +122,18 @@ func (c *audibleCoordinator) wait(ctx context.Context) error {
 }
 
 func (c *audibleCoordinator) recordRateLimit(ctx context.Context, retryAfter string) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.persist:
+	}
+	defer func() { c.persist <- struct{}{} }()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.storageErr != nil {
+		err := c.storageErr
+		c.mu.Unlock()
+		return &audibleCooldownStorageError{err: err}
+	}
 	failures := c.state.Failures + 1
 	if failures < 1 {
 		failures = c.state.Failures
@@ -103,22 +141,30 @@ func (c *audibleCoordinator) recordRateLimit(ctx context.Context, retryAfter str
 	until, err := audibleCooldownDeadline(time.Now(), retryAfter, failures, audibleCooldownJitter)
 	if err != nil {
 		c.storageErr = err
-		return err
+		c.mu.Unlock()
+		return &audibleCooldownStorageError{err: err}
 	}
 	if until.Before(c.state.Until) {
 		until = c.state.Until
 	}
 	state := audibleCooldownState{Until: until, Failures: failures}
-	if err := c.save(ctx, state); err != nil {
-		c.storageErr = err
-		return err
-	}
 	c.state = state
+	c.pending = make(chan struct{})
+	c.mu.Unlock()
+	err = c.save(ctx, state)
+	c.mu.Lock()
+	if err != nil {
+		c.storageErr = err
+	}
+	close(c.pending)
+	c.pending = nil
+	c.mu.Unlock()
+	if err != nil {
+		return &audibleCooldownStorageError{err: err}
+	}
 	return nil
 }
 
-// save is called while holding mu, so older responses cannot overwrite a
-// later, longer cooldown.
 func (c *audibleCoordinator) save(ctx context.Context, state audibleCooldownState) error {
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -131,17 +177,44 @@ func (c *audibleCoordinator) save(ctx context.Context, state audibleCooldownStat
 }
 
 func (c *audibleCoordinator) recordSuccess(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.persist:
+	}
+	defer func() { c.persist <- struct{}{} }()
+	c.mu.Lock()
+	if c.storageErr != nil {
+		err := c.storageErr
+		c.mu.Unlock()
+		return &audibleCooldownStorageError{err: err}
+	}
+	if c.state.Failures == 0 || c.state.Until.After(time.Now()) {
+		c.mu.Unlock()
+		return nil
+	}
+	c.pending = make(chan struct{})
+	c.mu.Unlock()
+	err := c.save(ctx, audibleCooldownState{})
+	c.mu.Lock()
+	if err != nil {
+		c.storageErr = err
+	} else {
+		c.state = audibleCooldownState{}
+	}
+	close(c.pending)
+	c.pending = nil
+	c.mu.Unlock()
+	if err != nil {
+		return &audibleCooldownStorageError{err: err}
+	}
+	return nil
+}
+
+func (c *audibleCoordinator) status() (time.Time, error, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.storageErr != nil || c.state.Failures == 0 || c.state.Until.After(time.Now()) {
-		return c.storageErr
-	}
-	if err := c.save(ctx, audibleCooldownState{}); err != nil {
-		c.storageErr = err
-		return err
-	}
-	c.state = audibleCooldownState{}
-	return nil
+	return c.state.Until, c.storageErr, c.pending != nil
 }
 
 type audibleCoordinatedTransport struct {
@@ -150,9 +223,9 @@ type audibleCoordinatedTransport struct {
 }
 
 func (t *audibleCoordinatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// Only the SDK's signed API path classifies HTTP 429 as a rate limit.
-	// Authentication, token refresh, and CDN requests are not equivalent.
-	if req.Header.Get("x-adp-signature") == "" {
+	// The SDK also signs CDN and activation requests. Only doAPIRequest
+	// supplies this Accept header, including on redirects.
+	if req.Header.Get("x-adp-signature") == "" || req.Header.Get("Accept") != "application/json" {
 		return t.base.RoundTrip(req)
 	}
 	if err := t.coordinator.wait(req.Context()); err != nil {

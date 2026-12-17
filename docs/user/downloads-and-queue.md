@@ -70,6 +70,28 @@ Available actions:
 - Cancel queued/active items
 - Retry failed items
 
+### Audible rate limits
+
+If Audible returns a rate limit for a signed API request, the affected account
+pauses its Audible requests and its downloads remain queued. Other accounts
+and reorganization jobs can continue. Pipeline shows the account and its
+cooldown deadline; pending downloads can still be cancelled.
+
+Audplexus honors usable `Retry-After` guidance, or uses jittered backoff when
+guidance is missing, invalid, or already elapsed. Repeated rate limits continue
+to retry with a bounded fallback delay. Cooldowns persist across restarts.
+A sync interrupted by a rate limit is reported as partial and is not retried
+automatically; the next scheduled or manual sync can try again. A partial
+Audible response does not remove existing library books or ownership.
+
+If cooldown state cannot be read or saved, requests for that account are
+blocked and Pipeline reports the problem. Check the logs and database, then
+restart Audplexus once the problem is resolved. A cooldown that could not be
+saved cannot be guaranteed to survive a restart.
+This coordination is for a single Audplexus instance, not multiple instances
+sharing a database. Authentication, token refresh, and CDN responses are not
+classified as signed API rate limits.
+
 ![Downloads pause action](./screenshots/downloads-manage-controls-pause.png)
 ![Downloads resume action](./screenshots/downloads-manage-controls-resume.png)
 ![Downloads cancel action](./screenshots/downloads-manage-item-cancel.png)
