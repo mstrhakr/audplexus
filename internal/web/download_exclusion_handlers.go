@@ -231,7 +231,7 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 		if err != nil {
 			webLog.Error().Err(err).Msg("failed to load auto-queue setting for restored books")
 			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":    "books were included, but auto-queue could not be checked; use Queue New if needed",
+				"error":    "books were included, but auto-queue could not be checked; use Queue Missing if needed",
 				"restored": len(restored),
 			})
 			return
@@ -252,7 +252,7 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 	}
 	if failed > 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":    "books were included, but some could not be queued; use Queue New to retry",
+			"error":    "books were included, but some could not be queued; use Queue Missing to retry",
 			"restored": len(restored), "queued": queued, "failed": failed,
 		})
 		return

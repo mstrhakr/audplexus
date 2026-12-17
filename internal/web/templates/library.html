@@ -10,7 +10,7 @@
                 <button hx-post="/api/sync/quick" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-secondary" title="Update Audible library only — fast check for new books">Quick Sync</button>
                 <button hx-post="/api/sync/full" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-primary" title="Full sync: Audible + filesystem scan + media server library check">Full Sync</button>
             </div>
-            <button hx-post="/api/downloads/queue-all" hx-swap="none" class="btn btn-primary">Queue New ({{.QueueableCount}})</button>
+            <button hx-post="/api/downloads/queue-all" hx-swap="none" class="btn btn-primary">Queue Missing ({{.QueueableCount}})</button>
             <button hx-post="/api/downloads/retry-all" hx-target="#sync-status" hx-swap="innerHTML" class="btn btn-danger">Retry Failed</button>
         </div>
     </div>

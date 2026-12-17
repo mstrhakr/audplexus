@@ -143,7 +143,7 @@ func TestExclusionAllMatchingAndRestore(t *testing.T) {
 	if page.Code != http.StatusOK {
 		t.Fatalf("library = %d: %s", page.Code, page.Body.String())
 	}
-	for _, want := range []string{"Select all 55 matching books", "Excluded from auto-download", "Queue New (1)", "excluded=yes"} {
+	for _, want := range []string{"Select all 55 matching books", "Excluded from auto-download", "Queue Missing (1)", "excluded=yes"} {
 		if !strings.Contains(page.Body.String(), want) {
 			t.Errorf("library missing %q", want)
 		}

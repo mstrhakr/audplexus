@@ -266,8 +266,8 @@
 
                 <label class="form-row inline">
                     <span class="row-label">
-                        Automatically download new books
-                        <div class="hint">When a sync finds a new book, add it to the download queue right away. Turn this off if you'd rather pick what to download yourself.</div>
+                        Automatically queue missing books
+                        <div class="hint">When a sync finds a new book, queue all eligible missing books. Turn this off if you'd rather pick what to download yourself.</div>
                     </span>
                     <span class="toggle">
                         <input type="checkbox" id="sync_auto_queue_new" name="sync_auto_queue_new" value="true" {{if .SyncAutoQueueNew}}checked{{end}}>

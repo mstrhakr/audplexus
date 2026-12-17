@@ -61,7 +61,7 @@ See [Sync Your Library](./sync-library.md) for the difference between quick and 
 
 ## 5. Queue books
 
-1. Queue a single book or queue all new books.
+1. Queue a single book or use **Queue Missing** for eligible missing books.
 2. Monitor the processing flow in Downloads.
 3. Let the pipeline finish.
 

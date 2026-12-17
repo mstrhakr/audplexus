@@ -51,7 +51,7 @@ Set in Settings:
 
 - cron schedule
 - mode (quick/full)
-- auto-queue new books after scheduled sync
+- auto-queue eligible missing books after a scheduled sync finds new books
 
 ![Settings sync schedule edit](./screenshots/settings-config-sync-schedule-edit.png)
 ![Settings sync mode select](./screenshots/settings-config-sync-mode-select.png)

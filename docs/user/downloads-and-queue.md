@@ -7,7 +7,7 @@ Use this page to manage processing from queue to finished media.
 From Library or Dashboard:
 
 - Queue single book
-- Queue all new books
+- Queue all eligible missing books
 - A book already queued or processing is skipped rather than queued twice.
 
 To leave books in your library without automatically downloading them, select
@@ -20,19 +20,19 @@ being processed. When the current auto-queue setting is enabled, including
 previously excluded eligible books queues those books immediately. It does not
 queue other unselected or already-included books. Large selections continue
 queueing if the browser disconnects, as long as the server keeps running. If
-the server stops or queueing fails, use **Queue New** to retry eligible books.
+the server stops or queueing fails, use **Queue Missing** to retry eligible books.
 
 Excluding books pauses their waiting download jobs for up to five minutes while
 you choose whether to remove or keep those jobs. Jobs and conversions already active continue;
 cancel them manually if needed. If the confirmation is abandoned, waiting jobs
 resume after the hold expires. Exclusion does not stop Audible sync or prevent
-an individually requested download. **Queue New** skips excluded books.
+an individually requested download. **Queue Missing** skips excluded books.
 Automatic requests made during confirmation wait for the decision: they resume
 if you cancel or the hold expires, and are discarded if you confirm exclusion.
 An individual manual download remains allowed.
 
 ![Library queue single action](./screenshots/library-queue-book-actions-queue.png)
-![Dashboard queue all new action](./screenshots/downloads-queue-controls-queue-all-new.png)
+![Dashboard queue controls, showing the previous label](./screenshots/downloads-queue-controls-queue-all-new.png)
 
 ## Pipeline Stages
 
