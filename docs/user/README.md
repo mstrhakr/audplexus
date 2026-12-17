@@ -13,6 +13,7 @@ If this is your first time using Audplexus, follow these in order:
 5. [Output and Settings](./output-and-settings.md) — format, metadata, and behavior defaults
 6. [Diagnostics and Fixes](./diagnostics-and-fixes.md) — troubleshoot missing books or failed destinations
 7. [Unraid App Store Setup](./unraid-app-store.md) — special deployment guidance for Unraid installs
+8. [Planned Organization Transfer](./organization-transfer.md) — upcoming repository and image address changes
 
 ## Before you begin
 
