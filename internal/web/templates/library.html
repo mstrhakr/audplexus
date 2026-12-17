@@ -76,7 +76,7 @@
             <option value="yes" {{if eq .ExclusionFilter "yes"}}selected{{end}}>Excluded from automatic downloads</option>
             <option value="no" {{if eq .ExclusionFilter "no"}}selected{{end}}>Included in automatic downloads</option>
         </select>
-        {{if .AccountFilters}}
+        {{if or .AccountFilters .AccountFilter}}
         <select name="account" aria-label="Filter by Audible account"
                 class="lib-filter"
                 hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
@@ -88,8 +88,6 @@
             <option value="{{.ID}}" {{if eq $.AccountFilter .ID}}selected{{end}}>{{.DisplayName}}</option>
             {{end}}
         </select>
-        {{else if .AccountFilter}}
-        <input type="hidden" name="account" value="{{.AccountFilter}}" class="lib-filter">
         {{end}}
         {{range .PresenceFilters}}
         <select name="presence_{{.ID}}" aria-label="Filter by presence in {{.DisplayName}}"
@@ -103,7 +101,15 @@
         </select>
         {{end}}
         {{range $id, $state := .HiddenPresenceFilters}}
-        <input type="hidden" name="presence_{{$id}}" value="{{$state}}" class="lib-filter">
+        <select name="presence_{{$id}}" aria-label="Filter by presence in unavailable destination {{$id}}"
+                class="lib-filter"
+                hx-get="/library" hx-target="#book-table" hx-swap="innerHTML"
+                hx-trigger="change"
+                hx-include=".lib-filter">
+            <option value="">Any · unavailable destination {{$id}}</option>
+            <option value="in" {{if eq $state "in"}}selected{{end}}>In unavailable destination {{$id}}</option>
+            <option value="out" {{if eq $state "out"}}selected{{end}}>Missing from unavailable destination {{$id}}</option>
+        </select>
         {{end}}
         <select name="sort" aria-label="Sort by"
                 class="lib-filter"

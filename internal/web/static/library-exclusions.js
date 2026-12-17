@@ -48,9 +48,7 @@
     }
 
     function libraryURL() {
-        var root = document.getElementById('library-selection');
         var query = new URLSearchParams(filterQuery());
-        if (root.dataset.page) query.set('page', root.dataset.page);
         return '/library?' + query.toString();
     }
 

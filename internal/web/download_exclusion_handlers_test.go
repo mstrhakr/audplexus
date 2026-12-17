@@ -247,10 +247,10 @@ func TestLibraryRendersCanonicalFiltersAndMobilePageSelector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var selectedStatus, hiddenAccount, hiddenPresence, toolbarSelector bool
+	var selectedStatus, accountFilter, presenceFilter, clearAccount, clearPresence, toolbarSelector bool
 	var filterQuery, page string
-	var walk func(*html.Node, bool)
-	walk = func(node *html.Node, inTable bool) {
+	var walk func(*html.Node, bool, string)
+	walk = func(node *html.Node, inTable bool, selectName string) {
 		inTable = inTable || node.Type == html.ElementNode && node.Data == "table"
 		attrs := map[string]string{}
 		for _, attr := range node.Attr {
@@ -259,9 +259,15 @@ func TestLibraryRendersCanonicalFiltersAndMobilePageSelector(t *testing.T) {
 		if node.Data == "option" && attrs["value"] == "processing" {
 			_, selectedStatus = attrs["selected"]
 		}
-		if node.Data == "input" && attrs["type"] == "hidden" && strings.Contains(attrs["class"], "lib-filter") {
-			hiddenAccount = hiddenAccount || attrs["name"] == "account" && attrs["value"] == "missing"
-			hiddenPresence = hiddenPresence || attrs["name"] == "presence_old" && attrs["value"] == "out"
+		if node.Data == "select" {
+			selectName = attrs["name"]
+		}
+		if node.Data == "option" {
+			_, selected := attrs["selected"]
+			accountFilter = accountFilter || selectName == "account" && attrs["value"] == "missing" && selected
+			presenceFilter = presenceFilter || selectName == "presence_old" && attrs["value"] == "out" && selected
+			clearAccount = clearAccount || selectName == "account" && attrs["value"] == ""
+			clearPresence = clearPresence || selectName == "presence_old" && attrs["value"] == ""
 		}
 		if attrs["id"] == "select-library-page" && !inTable {
 			toolbarSelector = true
@@ -270,18 +276,18 @@ func TestLibraryRendersCanonicalFiltersAndMobilePageSelector(t *testing.T) {
 			filterQuery, page = attrs["data-filter-query"], attrs["data-page"]
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child, inTable)
+			walk(child, inTable, selectName)
 		}
 	}
-	walk(root, false)
+	walk(root, false, "")
 	query, err := url.ParseQuery(filterQuery)
 	if err != nil || query.Get("status") != "processing" || query.Get("account") != "missing" ||
 		query.Get("presence_old") != "out" || page != "2" {
 		t.Fatalf("canonical filter = %q, page = %q, error = %v", filterQuery, page, err)
 	}
-	if !selectedStatus || !hiddenAccount || !hiddenPresence || !toolbarSelector {
-		t.Fatalf("rendered status=%v account=%v presence=%v toolbar=%v",
-			selectedStatus, hiddenAccount, hiddenPresence, toolbarSelector)
+	if !selectedStatus || !accountFilter || !presenceFilter || !clearAccount || !clearPresence || !toolbarSelector {
+		t.Fatalf("rendered status=%v account=%v presence=%v clearAccount=%v clearPresence=%v toolbar=%v",
+			selectedStatus, accountFilter, presenceFilter, clearAccount, clearPresence, toolbarSelector)
 	}
 }
 

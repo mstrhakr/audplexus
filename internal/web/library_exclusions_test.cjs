@@ -146,7 +146,7 @@ test('a replaced library row updates the selection count and bulk actions', () =
     assert.equal(page.elements.get('exclude-selected').disabled, true);
 });
 
-test('all-matching restore uses rendered filters and returns to the same page', async () => {
+test('all-matching restore uses rendered filters and returns to the first page', async () => {
     const page = library({filterQuery: 'account=missing&presence_old=out&status=processing', page: '3'});
     const selectPage = page.elements.get('select-library-page');
     selectPage.checked = true;
@@ -156,7 +156,7 @@ test('all-matching restore uses rendered filters and returns to the same page', 
     await flush();
     assert.equal(page.calls[0].url, '/api/library/exclusions/restore?account=missing&presence_old=out&status=processing');
     assert.deepEqual(JSON.parse(page.calls[0].request.body), {ids: [], all_matching: true});
-    assert.equal(page.navigations[0], '/library?account=missing&presence_old=out&status=processing&page=3');
+    assert.equal(page.navigations[0], '/library?account=missing&presence_old=out&status=processing');
 });
 
 test('failed cancellation closes the dialog and lets the hold expire', async () => {
@@ -176,7 +176,7 @@ test('failed cancellation closes the dialog and lets the hold expire', async () 
     assert.equal(page.calls.length, 2);
 });
 
-test('failed apply remains open for retry and successful apply preserves page', async () => {
+test('failed apply remains open for retry and successful apply resets page', async () => {
     const page = library({filterQuery: 'status=new', page: '2', responses: [
         response({token: 'hold', preview: {selected: 1, waiting: 1, active: []}}),
         response({error: 'try again'}, 500),
@@ -191,7 +191,7 @@ test('failed apply remains open for retry and successful apply preserves page', 
     page.fire('exclusion-remove', 'click');
     await flush();
     assert.equal(page.elements.get('exclusion-dialog').open, false);
-    assert.equal(page.navigations[0], '/library?status=new&page=2');
+    assert.equal(page.navigations[0], '/library?status=new');
 });
 
 test('a partial restore failure reports the error and refreshes the page', async () => {
@@ -201,5 +201,5 @@ test('a partial restore failure reports the error and refreshes the page', async
     page.fire('document', 'click', page.elements.get('restore-selected'));
     await flush();
     assert.equal(page.alerts[0], 'could not queue');
-    assert.equal(page.navigations[0], '/library?excluded=yes&page=4');
+    assert.equal(page.navigations[0], '/library?excluded=yes');
 });
