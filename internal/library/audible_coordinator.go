@@ -1,0 +1,201 @@
+package library
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/mstrhakr/audplexus/internal/database"
+	audible "github.com/mstrhakr/go-audible"
+)
+
+const audibleRequestSpacing = time.Second
+
+type audibleCooldownState struct {
+	Until    time.Time `json:"until"`
+	Failures int       `json:"failures"`
+}
+
+type audibleCooldownError struct {
+	until time.Time
+}
+
+func (e *audibleCooldownError) Error() string {
+	return fmt.Sprintf("Audible rate limit: account paused until %s", e.until.Format(time.RFC3339))
+}
+
+func (e *audibleCooldownError) Unwrap() error { return audible.ErrRateLimited }
+
+// audibleCoordinator is shared by all clients for one account, including
+// clients replaced by AccountManager.Reload.
+type audibleCoordinator struct {
+	db         database.Database
+	key        string
+	mu         sync.Mutex
+	state      audibleCooldownState
+	nextStart  time.Time
+	storageErr error
+}
+
+func newAudibleCoordinator(ctx context.Context, db database.Database, accountID string) (*audibleCoordinator, error) {
+	c := &audibleCoordinator{db: db, key: "audible_cooldown_" + accountID}
+	raw, err := db.GetSetting(ctx, c.key)
+	if err != nil {
+		return nil, fmt.Errorf("load Audible cooldown: %w", err)
+	}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.state); err != nil {
+			return nil, fmt.Errorf("decode Audible cooldown: %w", err)
+		}
+		if c.state.Failures < 0 {
+			return nil, errors.New("invalid Audible cooldown failure count")
+		}
+	}
+	return c, nil
+}
+
+func (c *audibleCoordinator) wait(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		if c.storageErr != nil {
+			err := c.storageErr
+			c.mu.Unlock()
+			return fmt.Errorf("Audible cooldown storage unavailable: %w", err)
+		}
+		now := time.Now()
+		if c.state.Until.After(now) {
+			until := c.state.Until
+			c.mu.Unlock()
+			return &audibleCooldownError{until: until}
+		}
+		delay := time.Until(c.nextStart)
+		if delay <= 0 {
+			c.nextStart = now.Add(audibleRequestSpacing)
+			c.mu.Unlock()
+			return nil
+		}
+		c.mu.Unlock()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *audibleCoordinator) recordRateLimit(ctx context.Context, retryAfter string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	failures := c.state.Failures + 1
+	if failures < 1 {
+		failures = c.state.Failures
+	}
+	until, err := audibleCooldownDeadline(time.Now(), retryAfter, failures, audibleCooldownJitter)
+	if err != nil {
+		c.storageErr = err
+		return err
+	}
+	if until.Before(c.state.Until) {
+		until = c.state.Until
+	}
+	state := audibleCooldownState{Until: until, Failures: failures}
+	if err := c.save(ctx, state); err != nil {
+		c.storageErr = err
+		return err
+	}
+	c.state = state
+	return nil
+}
+
+// save is called while holding mu, so older responses cannot overwrite a
+// later, longer cooldown.
+func (c *audibleCoordinator) save(ctx context.Context, state audibleCooldownState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("encode Audible cooldown: %w", err)
+	}
+	if err := c.db.SetSetting(ctx, c.key, string(raw)); err != nil {
+		return fmt.Errorf("persist Audible cooldown: %w", err)
+	}
+	return nil
+}
+
+func (c *audibleCoordinator) recordSuccess(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.storageErr != nil || c.state.Failures == 0 || c.state.Until.After(time.Now()) {
+		return c.storageErr
+	}
+	if err := c.save(ctx, audibleCooldownState{}); err != nil {
+		c.storageErr = err
+		return err
+	}
+	c.state = audibleCooldownState{}
+	return nil
+}
+
+type audibleCoordinatedTransport struct {
+	base        http.RoundTripper
+	coordinator *audibleCoordinator
+}
+
+func (t *audibleCoordinatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Only the SDK's signed API path classifies HTTP 429 as a rate limit.
+	// Authentication, token refresh, and CDN requests are not equivalent.
+	if req.Header.Get("x-adp-signature") == "" {
+		return t.base.RoundTrip(req)
+	}
+	if err := t.coordinator.wait(req.Context()); err != nil {
+		return nil, err
+	}
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusOK {
+		resp.Body = &audibleCoordinatedBody{
+			ReadCloser: resp.Body, coordinator: t.coordinator,
+			status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After"),
+		}
+	}
+	return resp, nil
+}
+
+type audibleCoordinatedBody struct {
+	io.ReadCloser
+	coordinator *audibleCoordinator
+	status      int
+	retryAfter  string
+	done        bool
+}
+
+func (b *audibleCoordinatedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != io.EOF || b.done {
+		return n, err
+	}
+	b.done = true
+	// Persist even if the request context was cancelled after the complete
+	// response arrived. A storage failure blocks subsequent signed requests.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if b.status == http.StatusTooManyRequests {
+		err = b.coordinator.recordRateLimit(ctx, b.retryAfter)
+	} else {
+		err = b.coordinator.recordSuccess(ctx)
+	}
+	if err != nil {
+		return n, err
+	}
+	return n, io.EOF
+}
