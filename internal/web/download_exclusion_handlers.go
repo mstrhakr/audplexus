@@ -138,7 +138,31 @@ func (s *Server) handlePrepareDownloadExclusion(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not prepare exclusion"})
 		return
 	}
+	if s.downloads != nil {
+		addActiveConversions(preview, ids, s.downloads.ActivePipelineItems())
+	}
 	c.JSON(http.StatusOK, gin.H{"token": token.String(), "expires_at": expires, "preview": preview})
+}
+
+func addActiveConversions(preview *database.ExclusionPreview, ids []int64, active []library.PipelineStateItem) {
+	selected := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	for _, id := range preview.ActiveBookIDs {
+		delete(selected, id)
+	}
+	for _, item := range active {
+		if item.Stage != "converting" || !selected[item.BookID] {
+			continue
+		}
+		title := item.Title
+		if title == "" {
+			title = item.ASIN
+		}
+		preview.Active = append(preview.Active, title)
+		delete(selected, item.BookID)
+	}
 }
 
 func (s *Server) handleFinishDownloadExclusion(c *gin.Context) {

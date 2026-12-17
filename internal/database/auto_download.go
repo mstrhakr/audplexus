@@ -231,15 +231,16 @@ func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token strin
 	}
 	preview := &ExclusionPreview{Selected: len(ids), Active: []string{}}
 	rows, err := tx.QueryContext(ctx, s.query(
-		`SELECT q.status, b.title FROM download_queue q JOIN books b ON b.id = q.book_id
+		`SELECT q.status, b.id, b.title FROM download_queue q JOIN books b ON b.id = q.book_id
 		 WHERE b.exclusion_hold_token = ? AND q.status IN ('pending', 'active', 'reorganizing')`), token)
 	if err != nil {
 		return nil, fmt.Errorf("inspect held downloads: %w", err)
 	}
 	for rows.Next() {
 		var status DownloadStatus
+		var bookID int64
 		var title string
-		if err := rows.Scan(&status, &title); err != nil {
+		if err := rows.Scan(&status, &bookID, &title); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan held download: %w", err)
 		}
@@ -247,6 +248,7 @@ func (s autoDownloadStore) prepare(ctx context.Context, ids []int64, token strin
 			preview.Waiting++
 		} else {
 			preview.Active = append(preview.Active, title)
+			preview.ActiveBookIDs = append(preview.ActiveBookIDs, bookID)
 		}
 	}
 	if err := rows.Err(); err != nil {

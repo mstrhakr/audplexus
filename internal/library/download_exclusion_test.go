@@ -11,6 +11,20 @@ import (
 	"github.com/mstrhakr/audplexus/internal/database"
 )
 
+func TestActivePipelineItemsIncludesConversionButNotWaitingWork(t *testing.T) {
+	manager := NewDownloadManager(nil, nil, nil, nil, nil, "", "", "", false, 1, 1, 1, nil, nil)
+	manager.updatePipelineState(DownloadEvent{ASIN: "CONVERT", BookID: 1, Title: "Converting", Type: "stage", Stage: "converting"})
+	manager.updatePipelineState(DownloadEvent{ASIN: "WAITING", BookID: 2, Type: "stage", Stage: "waiting_moving"})
+	items := manager.ActivePipelineItems()
+	if len(items) != 1 || items[0].BookID != 1 || items[0].Stage != "converting" {
+		t.Fatalf("active pipeline items = %+v", items)
+	}
+	manager.updatePipelineState(DownloadEvent{ASIN: "CONVERT", BookID: 1, Type: "complete"})
+	if items := manager.ActivePipelineItems(); len(items) != 0 {
+		t.Fatalf("completed conversion remains active: %+v", items)
+	}
+}
+
 func TestQueueNewBooksSkipsExcludedBacklogBeforeLimit(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "books.db")

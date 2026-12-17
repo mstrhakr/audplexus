@@ -21,6 +21,23 @@ import (
 
 type restoreSettingErrorDB struct{ database.Database }
 
+func TestExclusionPreviewIncludesOnlySelectedActiveConversions(t *testing.T) {
+	preview := &database.ExclusionPreview{
+		Active: []string{"Already active"}, ActiveBookIDs: []int64{1},
+	}
+	addActiveConversions(preview, []int64{1, 2, 3}, []library.PipelineStateItem{
+		{BookID: 1, ASIN: "ONE", Title: "Already active", Stage: "converting"},
+		{BookID: 2, ASIN: "TWO", Title: "Converting", Stage: "converting"},
+		{BookID: 3, ASIN: "THREE", Stage: "converting"},
+		{BookID: 4, ASIN: "FOUR", Title: "Not selected", Stage: "converting"},
+		{BookID: 3, ASIN: "THREE", Title: "Duplicate", Stage: "converting"},
+		{BookID: 5, ASIN: "FIVE", Stage: "moving"},
+	})
+	if got := strings.Join(preview.Active, ","); got != "Already active,Converting,THREE" {
+		t.Fatalf("active preview = %q", got)
+	}
+}
+
 func (db restoreSettingErrorDB) GetSetting(ctx context.Context, key string) (string, error) {
 	if key == library.SettingKeyAutoQueueNewBooks {
 		return "", errors.New("setting unavailable")

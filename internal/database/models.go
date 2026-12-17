@@ -81,9 +81,10 @@ type DownloadQueue struct {
 
 // ExclusionPreview describes work held while an exclusion is confirmed.
 type ExclusionPreview struct {
-	Selected int      `json:"selected"`
-	Waiting  int      `json:"waiting"`
-	Active   []string `json:"active"`
+	Selected      int      `json:"selected"`
+	Waiting       int      `json:"waiting"`
+	Active        []string `json:"active"`
+	ActiveBookIDs []int64  `json:"-"`
 }
 
 // DownloadStatus represents the state of a download job.

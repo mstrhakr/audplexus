@@ -609,6 +609,13 @@ func (dm *DownloadManager) PipelineSnapshot(ctx context.Context) PipelineSnapsho
 	}
 }
 
+// ActivePipelineItems returns a snapshot of in-progress pipeline work.
+func (dm *DownloadManager) ActivePipelineItems() []PipelineStateItem {
+	dm.pipeMu.RLock()
+	defer dm.pipeMu.RUnlock()
+	return copyAndSortStateItems(dm.activeByASIN)
+}
+
 func copyAndSortStateItems(src map[string]PipelineStateItem) []PipelineStateItem {
 	items := make([]PipelineStateItem, 0, len(src))
 	for _, it := range src {
