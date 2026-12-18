@@ -38,6 +38,12 @@ When one book is missing:
 
 Use after changing path mapping, library IDs, or moving files.
 
+## Audible Library Coverage Probe
+
+On the Diagnostics page, run **Audible library coverage probe** to compare a 100-item first-page request with a complete retrieval at 50 items per page. The summary reports page counts, the API-reported total, purchase-date ordering, and whether *We Are Legion (We Are Bob)* appeared on the first page or only in the full retrieval.
+
+The probe makes read-only Audible library requests through the app's connected account and does not change library records or start downloads. It does not list titles or ASINs. Reaching Audible's reported total is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
+
 ## If A Destination Keeps Failing
 
 1. Disable that destination temporarily.

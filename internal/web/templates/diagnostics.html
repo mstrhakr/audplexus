@@ -154,6 +154,17 @@
 
                 <div class="card">
                     <div class="card-head" style="display:flex;align-items:center;gap:.6rem;margin-bottom:.6rem">
+                        <h3 style="font-size:.95rem;font-weight:600;margin:0">Audible library coverage probe</h3>
+                        <span class="right" style="margin-left:auto">
+                            <button type="button" class="btn btn-ghost btn-small" id="diag-coverage-btn" onclick="diagRunLibraryCoverageProbe()">Run probe</button>
+                        </span>
+                    </div>
+                    <p class="muted" style="font-size:.78rem;margin:0 0 .5rem">Checks a 100-item first-page request, then retrieves all pages at 50 items per page. Reports counts, purchase-date ordering, and whether “We Are Legion (We Are Bob)” appears on page one or in the full result. It does not show book titles or ASINs, change your library, or test preorders. Reaching Audible’s reported total is not proof of complete ownership coverage.</p>
+                    <pre id="diag-coverage-result" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.74rem;max-height:300px;overflow:auto;margin:0"><span class="muted">Run the probe when no sync is active. Audible requests are rate-limited by the app.</span></pre>
+                </div>
+
+                <div class="card">
+                    <div class="card-head" style="display:flex;align-items:center;gap:.6rem;margin-bottom:.6rem">
                         <h3 style="font-size:.95rem;font-weight:600;margin:0">Account inventory</h3>
                         <span class="right" style="margin-left:auto">
                             <button type="button" class="btn btn-ghost btn-small" id="diag-inv-btn" onclick="diagAccountInventory()">Reconcile</button>
@@ -313,6 +324,27 @@ function diagProbeASIN(evt) {
     }).finally(function() {
         btn.disabled = false;
         btn.textContent = 'Look up';
+    });
+}
+
+function diagRunLibraryCoverageProbe() {
+    var btn = document.getElementById('diag-coverage-btn');
+    var out = document.getElementById('diag-coverage-result');
+    btn.disabled = true;
+    btn.textContent = 'Probing…';
+    out.textContent = 'Querying Audible page size and full pagination; this may take a while.';
+    apiFetch('/api/diagnostics/library-coverage', { method: 'POST' }).then(function(r) {
+        return r.json().then(function(data) {
+            if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+            return data;
+        });
+    }).then(function(data) {
+        out.textContent = JSON.stringify(data, null, 2);
+    }).catch(function(e) {
+        out.textContent = 'Probe failed: ' + e.message;
+    }).finally(function() {
+        btn.disabled = false;
+        btn.textContent = 'Run probe';
     });
 }
 
