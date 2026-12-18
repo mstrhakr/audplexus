@@ -71,7 +71,7 @@ func (p *PostgresDB) GetBook(ctx context.Context, id int64) (*Book, error) {
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
 		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
-		        created_at, updated_at
+		        auto_queue_discovery_pending, created_at, updated_at
 		 FROM books WHERE id = $1`, id))
 }
 
@@ -80,7 +80,7 @@ func (p *PostgresDB) GetBookByASIN(ctx context.Context, asin string) (*Book, err
 		`SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 		        duration, series, series_position, cover_url, purchase_date, release_date,
 		        drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
-		        created_at, updated_at
+		        auto_queue_discovery_pending, created_at, updated_at
 		 FROM books WHERE asin = $1`, asin))
 }
 
@@ -120,7 +120,7 @@ func (p *PostgresDB) ListBooks(ctx context.Context, filter BookFilter) ([]Book, 
 	query := `SELECT id, asin, title, author, author_asin, narrator, publisher, description,
 	                 duration, series, series_position, cover_url, purchase_date, release_date,
 	                 drm_type, status, unavailable_reason, file_path, file_size, exclude_auto_download,
-	                 created_at, updated_at
+	                 auto_queue_discovery_pending, created_at, updated_at
 	          FROM books` + where + orderBy + limit + offset
 
 	rows, err := p.db.QueryContext(ctx, query, args...)
@@ -182,19 +182,20 @@ func (p *PostgresDB) upsertBook(ctx context.Context, book *Book, fromSync bool, 
 		book.ASIN, book.Title, book.Author, book.AuthorASIN, book.Narrator, book.Publisher,
 		book.Description, book.Duration, book.Series, book.SeriesPosition, book.CoverURL,
 		book.PurchaseDate, book.ReleaseDate, book.DRMType, book.Status, book.UnavailableReason,
-		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt,
+		book.FilePath, book.FileSize, book.CreatedAt, book.UpdatedAt, book.AutoQueueDiscoveryPending,
 	}
 	if fromSync {
-		stateUpdate = `status=CASE WHEN books.status = $21 THEN EXCLUDED.status ELSE books.status END,
-		    unavailable_reason=CASE WHEN books.status = $21 THEN EXCLUDED.unavailable_reason ELSE books.unavailable_reason END,
+		stateUpdate = `status=CASE WHEN books.status = $22 THEN EXCLUDED.status ELSE books.status END,
+		    unavailable_reason=CASE WHEN books.status = $22 THEN EXCLUDED.unavailable_reason ELSE books.unavailable_reason END,
 		    file_path=books.file_path, file_size=books.file_size`
 		args = append(args, observedStatus)
 	}
 	err := p.db.QueryRowContext(ctx, fmt.Sprintf(
 		`INSERT INTO books (asin, title, author, author_asin, narrator, publisher, description,
 		                    duration, series, series_position, cover_url, purchase_date, release_date,
-		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+		                    drm_type, status, unavailable_reason, file_path, file_size, created_at, updated_at,
+		                    auto_queue_discovery_pending)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 		 ON CONFLICT(asin) DO UPDATE SET
 		    title=EXCLUDED.title, author=EXCLUDED.author, author_asin=EXCLUDED.author_asin,
 		    narrator=EXCLUDED.narrator, publisher=EXCLUDED.publisher, description=EXCLUDED.description,
@@ -763,7 +764,7 @@ func (p *PostgresDB) scanBook(row *sql.Row) (*Book, error) {
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
 		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
-		&b.CreatedAt, &b.UpdatedAt)
+		&b.AutoQueueDiscoveryPending, &b.CreatedAt, &b.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -779,7 +780,7 @@ func (p *PostgresDB) scanBookRow(rows *sql.Rows) (*Book, error) {
 		&b.Publisher, &b.Description, &b.Duration, &b.Series, &b.SeriesPosition,
 		&b.CoverURL, &b.PurchaseDate, &b.ReleaseDate, &b.DRMType, &b.Status,
 		&b.UnavailableReason, &b.FilePath, &b.FileSize, &b.ExcludeAutoDownload,
-		&b.CreatedAt, &b.UpdatedAt)
+		&b.AutoQueueDiscoveryPending, &b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("scan book row: %w", err)
 	}
@@ -819,6 +820,11 @@ func buildBookWherePostgres(filter BookFilter) (string, []interface{}) {
 	if filter.ExcludeAutoDownload != nil {
 		clauses = append(clauses, fmt.Sprintf("exclude_auto_download = $%d", paramIdx))
 		args = append(args, *filter.ExcludeAutoDownload)
+		paramIdx++
+	}
+	if filter.AutoQueueDiscoveryPending != nil {
+		clauses = append(clauses, fmt.Sprintf("auto_queue_discovery_pending = $%d", paramIdx))
+		args = append(args, *filter.AutoQueueDiscoveryPending)
 		paramIdx++
 	}
 	if filter.Status != nil {

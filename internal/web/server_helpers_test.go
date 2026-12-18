@@ -81,6 +81,36 @@ func TestSettingsHelpers(t *testing.T) {
 	}
 }
 
+func TestEmptyLibraryQueueDecision(t *testing.T) {
+	tests := []struct {
+		name        string
+		mode        library.AutoQueueMode
+		empty       bool
+		interactive bool
+		choice      string
+		warn        bool
+		skip        bool
+		wantErr     bool
+	}{
+		{name: "interactive warning", mode: library.AutoQueueDiscovered, empty: true, interactive: true, warn: true},
+		{name: "noninteractive skips", mode: library.AutoQueueMissing, empty: true, skip: true},
+		{name: "skip this run", mode: library.AutoQueueMissing, empty: true, interactive: true, choice: "skip", skip: true},
+		{name: "continue this run", mode: library.AutoQueueDiscovered, empty: true, interactive: true, choice: "continue"},
+		{name: "nonempty library", mode: library.AutoQueueMissing, interactive: true},
+		{name: "automatic queue off", mode: library.AutoQueueOff, empty: true, interactive: true},
+		{name: "invalid choice", mode: library.AutoQueueMissing, empty: true, interactive: true, choice: "later", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			warn, skip, err := emptyLibraryQueueDecision(tt.mode, tt.empty, tt.interactive, tt.choice)
+			if (err != nil) != tt.wantErr || warn != tt.warn || skip != tt.skip {
+				t.Fatalf("decision = warn:%v skip:%v err:%v; want warn:%v skip:%v err:%v",
+					warn, skip, err, tt.warn, tt.skip, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestBuildDeleteMediaConfirm(t *testing.T) {
 	withoutQueue := buildDeleteMediaConfirm("A Book", false)
 	if withoutQueue != "Delete downloaded files for 'A Book' and reset status to New?" {

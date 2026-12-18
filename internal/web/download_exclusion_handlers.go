@@ -221,29 +221,26 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 	queued, failed := 0, 0
 	// Once inclusion commits, finish processing even if the client disconnects.
 	queueCtx := context.WithoutCancel(c.Request.Context())
-	// This legacy setting queues the missing backlog; a newly-discovered-only
-	// mode must not queue books merely because they were restored.
-	var autoQueue bool
+	autoQueueMode := library.AutoQueueOff
 	if len(restored) > 0 {
 		settingCtx, cancel := context.WithTimeout(queueCtx, restoreQueueTimeout)
-		value, err := s.db.GetSetting(settingCtx, library.SettingKeyAutoQueueNewBooks)
+		autoQueueMode, err = s.resolveAutoQueueMode(settingCtx)
 		cancel()
 		if err != nil {
-			webLog.Error().Err(err).Msg("failed to load auto-queue setting for restored books")
+			webLog.Error().Err(err).Msg("failed to load auto-queue mode for restored books")
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error":    "books were included, but auto-queue could not be checked; use Queue Missing if needed",
 				"restored": len(restored),
 			})
 			return
 		}
-		autoQueue = value == "true" || value == "1"
 	}
-	if autoQueue {
+	if autoQueueMode != library.AutoQueueOff {
 		if s.downloads == nil {
 			webLog.Error().Msg("download manager unavailable for restored books")
 			failed = len(restored)
 		} else {
-			queued, failed = s.queueRestoredBooks(queueCtx, restored)
+			queued, failed = s.queueRestoredBooks(queueCtx, restored, autoQueueMode)
 		}
 	}
 	if c.Request.Context().Err() != nil {
@@ -260,7 +257,7 @@ func (s *Server) handleRestoreAutomaticDownloads(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"restored": len(restored), "queued": queued})
 }
 
-func (s *Server) queueRestoredBooks(ctx context.Context, ids []int64) (int, int) {
+func (s *Server) queueRestoredBooks(ctx context.Context, ids []int64, mode library.AutoQueueMode) (int, int) {
 	jobs := make(chan int64)
 	var workers sync.WaitGroup
 	var mu sync.Mutex
@@ -271,7 +268,13 @@ func (s *Server) queueRestoredBooks(ctx context.Context, ids []int64) (int, int)
 			defer workers.Done()
 			for id := range jobs {
 				bookCtx, cancel := context.WithTimeout(ctx, restoreQueueTimeout)
-				added, err := s.downloads.QueueAutomaticBookByID(bookCtx, id, 0)
+				var added bool
+				var err error
+				if mode == library.AutoQueueDiscovered {
+					added, err = s.downloads.QueueDiscoveredBookByID(bookCtx, id)
+				} else {
+					added, err = s.downloads.QueueAutomaticBookByID(bookCtx, id, 0)
+				}
 				cancel()
 				if err != nil {
 					webLog.Error().Err(err).Int64("book_id", id).Msg("failed to queue restored book")

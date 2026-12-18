@@ -25,26 +25,44 @@ type Scheduler struct {
 	dlMgr     *library.DownloadManager
 	syncEntry cron.EntryID
 	syncMode  library.SyncMode
-	autoQueue bool
+	autoQueue library.AutoQueueMode
 }
 
 // New creates a new scheduler.
 func New(syncSvc *library.SyncService, dlMgr *library.DownloadManager) *Scheduler {
 	return &Scheduler{
-		cron:     cron.New(),
-		syncSvc:  syncSvc,
-		dlMgr:    dlMgr,
-		syncMode: library.SyncModeFull, // default: full sync for backward compatibility
-		autoQueue: false,
+		cron:      cron.New(),
+		syncSvc:   syncSvc,
+		dlMgr:     dlMgr,
+		syncMode:  library.SyncModeFull, // default: full sync for backward compatibility
+		autoQueue: library.AutoQueueOff,
 	}
 }
 
 // SetAutoQueueNew controls whether scheduled sync automatically queues new books.
 func (s *Scheduler) SetAutoQueueNew(enabled bool) {
+	mode := library.AutoQueueOff
+	if enabled {
+		mode = library.AutoQueueMissing
+	}
+	s.SetAutoQueueMode(mode)
+}
+
+func (s *Scheduler) SetAutoQueueMode(mode library.AutoQueueMode) {
+	if _, ok := library.ParseAutoQueueMode(string(mode)); !ok {
+		schedLog.Error().Str("mode", string(mode)).Msg("invalid scheduled auto-queue mode; disabling automatic queueing")
+		mode = library.AutoQueueOff
+	}
 	s.mu.Lock()
-	s.autoQueue = enabled
+	s.autoQueue = mode
 	s.mu.Unlock()
-	schedLog.Info().Bool("enabled", enabled).Msg("scheduled auto-queue-new set")
+	schedLog.Info().Str("mode", string(mode)).Msg("scheduled auto-queue mode set")
+}
+
+func (s *Scheduler) AutoQueueMode() library.AutoQueueMode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.autoQueue
 }
 
 // SetSyncMode sets the mode used for scheduled syncs (quick or full).
@@ -95,11 +113,22 @@ func (s *Scheduler) SetSyncSchedule(schedule string) error {
 func (s *Scheduler) runSync() {
 	s.mu.Lock()
 	mode := s.syncMode
-	autoQueue := s.autoQueue
+	autoQueueMode := s.autoQueue
 	s.mu.Unlock()
 
 	schedLog.Info().Str("mode", string(mode)).Msg("scheduled sync starting")
 	ctx := context.Background()
+	autoQueueAllowed := autoQueueMode != library.AutoQueueOff
+	if autoQueueAllowed {
+		empty, err := s.dlMgr.LibraryIsEmpty(ctx)
+		if err != nil {
+			schedLog.Error().Err(err).Msg("cannot determine whether scheduled sync library is empty; skipping auto-queue")
+			autoQueueAllowed = false
+		} else if empty {
+			schedLog.Warn().Str("auto_queue_mode", string(autoQueueMode)).Msg("scheduled sync started with an empty library; skipping auto-queue for this run")
+			autoQueueAllowed = false
+		}
+	}
 
 	var added int
 	var err error
@@ -119,13 +148,14 @@ func (s *Scheduler) runSync() {
 	}
 	schedLog.Info().Int("added", added).Str("mode", string(mode)).Msg("scheduled sync complete")
 
-	if added > 0 && autoQueue {
-		queued, err := s.dlMgr.QueueNewBooks(ctx)
+	if autoQueueAllowed {
+		queued, err := s.dlMgr.QueueAfterSync(ctx, autoQueueMode, added)
 		if err != nil {
-			schedLog.Error().Err(err).Msg("failed to queue new books after sync")
+			schedLog.Error().Err(err).Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).
+				Msg("failed to auto-queue books after sync")
 			return
 		}
-		schedLog.Info().Int("queued", queued).Msg("queued new books after sync")
+		schedLog.Info().Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).Msg("auto-queue after sync complete")
 	}
 }
 
@@ -142,4 +172,3 @@ func (s *Scheduler) Stop() {
 	<-ctx.Done()
 	schedLog.Info().Msg("scheduler stopped")
 }
-

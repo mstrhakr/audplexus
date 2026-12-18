@@ -135,6 +135,7 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("SYNC_ENABLED", "false")
 	t.Setenv("SYNC_MODE", "quick")
 	t.Setenv("SYNC_AUTO_QUEUE_NEW", "1")
+	t.Setenv("SYNC_AUTO_QUEUE_MODE", "discovered")
 
 	cfg.LoadFromEnv()
 
@@ -168,7 +169,7 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.Plex.URL != "http://plex" || cfg.Plex.Token != "token" {
 		t.Fatalf("Plex overrides failed: %+v", cfg.Plex)
 	}
-	if cfg.Sync.Schedule != "0 * * * *" || cfg.Sync.Enabled || cfg.Sync.Mode != "quick" || !cfg.Sync.AutoQueueNew {
+	if cfg.Sync.Schedule != "0 * * * *" || cfg.Sync.Enabled || cfg.Sync.Mode != "quick" || !cfg.Sync.AutoQueueNew || cfg.Sync.AutoQueueMode != "discovered" {
 		t.Fatalf("Sync overrides failed: %+v", cfg.Sync)
 	}
 }

@@ -264,17 +264,16 @@
                     <input type="hidden" name="sync_enabled_sent" value="1">
                 </label>
 
-                <label class="form-row inline">
-                    <span class="row-label">
-                        Automatically queue missing books
-                        <div class="hint">When a sync finds a new book, queue all eligible missing books. Turn this off if you'd rather pick what to download yourself.</div>
-                    </span>
-                    <span class="toggle">
-                        <input type="checkbox" id="sync_auto_queue_new" name="sync_auto_queue_new" value="true" {{if .SyncAutoQueueNew}}checked{{end}}>
-                        <span class="toggle-slider"></span>
-                    </span>
-                    <input type="hidden" name="sync_auto_queue_new_sent" value="1">
-                </label>
+                <div class="form-row">
+                    <label for="sync_auto_queue_mode">Automatic queue mode</label>
+                    <select class="select" id="sync_auto_queue_mode" name="sync_auto_queue_mode">
+                        <option value="off" {{if eq .SyncAutoQueueMode "off"}}selected{{end}}>Off</option>
+                        <option value="discovered" {{if eq .SyncAutoQueueMode "discovered"}}selected{{end}}>Newly discovered books only</option>
+                        <option value="missing" {{if eq .SyncAutoQueueMode "missing"}}selected{{end}}>All eligible missing books</option>
+                    </select>
+                    <input type="hidden" name="sync_auto_queue_mode_sent" value="1">
+                    <div class="hint">Newly discovered means first added by an Audible sync, not an older book that was already known. Future release dates are held until the date passes, then Audplexus attempts the download. All eligible missing books includes the existing backlog and respects exclusions.</div>
+                </div>
             </div>
         </div>
     </section>

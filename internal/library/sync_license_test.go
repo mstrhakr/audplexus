@@ -75,8 +75,8 @@ func TestSyncRefreshesOneThousandTitlesWithoutRequestingLicenses(t *testing.T) {
 		}
 		if pass == 0 {
 			fresh, _ := service.db.GetBookByASIN(ctx, "B000000002")
-			if fresh.Status != database.BookStatusNew {
-				t.Fatalf("new library item status = %s", fresh.Status)
+			if fresh.Status != database.BookStatusNew || !fresh.AutoQueueDiscoveryPending {
+				t.Fatalf("new library item = %+v, want pending discovery", fresh)
 			}
 			// Refresh must preserve both a saved file and a historical denial.
 			complete, _ := service.db.GetBookByASIN(ctx, "B000000000")
@@ -104,6 +104,55 @@ func TestSyncRefreshesOneThousandTitlesWithoutRequestingLicenses(t *testing.T) {
 	}
 	if denied.Status != database.BookStatusUnavailable || denied.UnavailableReason != "historical denial" {
 		t.Fatalf("sync changed historical denial: %+v", denied)
+	}
+}
+
+type syncUpsertFailureDB struct {
+	database.Database
+	failASIN string
+}
+
+func (db syncUpsertFailureDB) UpsertBookFromSync(ctx context.Context, book *database.Book, observed *database.BookStatus) error {
+	if book.ASIN == db.failASIN {
+		return fmt.Errorf("synthetic write failure")
+	}
+	return db.Database.UpsertBookFromSync(ctx, book, observed)
+}
+
+func TestSyncPartialBookWriteRetainsDiscoveriesAndSkipsPruning(t *testing.T) {
+	ctx := context.Background()
+	service := newTestSyncService(t)
+	stale := &database.Book{ASIN: "STALE", Title: "Existing", Status: database.BookStatusNew}
+	if err := service.db.UpsertBook(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	store := service.db
+	service.db = syncUpsertFailureDB{Database: store, failASIN: "WRITE_FAIL"}
+
+	body := `{"items":[{"asin":"DISCOVERY_OK","title":"New title","content_type":"audiobook"},{"asin":"WRITE_FAIL","title":"Failed title","content_type":"audiobook"}],"total_results":2}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+	client := audible.NewClient(audible.MarketplaceUS)
+	client.SetAPIEndpoint(upstream.URL)
+	client.SetCredentials(syncLicenseTestCredentials(t))
+	service.client = client
+
+	added, err := service.doAudibleSync(ctx, &database.SyncHistory{})
+	if err == nil || added != 1 {
+		t.Fatalf("partial sync = added %d, err %v; want one persisted discovery and an error", added, err)
+	}
+	found, err := store.GetBookByASIN(ctx, "DISCOVERY_OK")
+	if err != nil || found == nil || !found.AutoQueueDiscoveryPending {
+		t.Fatalf("persisted discovery = %+v, %v", found, err)
+	}
+	if failed, err := store.GetBookByASIN(ctx, "WRITE_FAIL"); err != nil || failed != nil {
+		t.Fatalf("failed write book = %+v, %v; want absent", failed, err)
+	}
+	if got, err := store.GetBookByASIN(ctx, stale.ASIN); err != nil || got == nil {
+		t.Fatalf("stale book after partial sync = %+v, %v; want preserved", got, err)
 	}
 }
 

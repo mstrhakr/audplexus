@@ -31,7 +31,8 @@ sync:
   schedule: "0 */6 * * *"  # every 6 hours
   enabled: true
   mode: full  # quick = Audible only; full = Audible + filesystem + Plex scan
-  auto_queue_new: false  # when true, queue every book discovered with new status after sync
+  auto_queue_mode: off  # off | discovered | missing
+  auto_queue_new: false  # legacy setting; true maps to "missing" when no explicit mode is saved
 
 plex:
   url: ""

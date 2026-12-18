@@ -7,8 +7,40 @@ Use this page to manage processing from queue to finished media.
 From Library or Dashboard:
 
 - Queue single book
-- Queue all eligible missing books
+- **Queue Missing** queues all eligible missing books
 - A book already queued or processing is skipped rather than queued twice.
+
+## Automatic Queue Modes
+
+Settings offers three mutually exclusive modes:
+
+- **Off**: sync never queues books automatically.
+- **Newly discovered books only**: queue a title only when Audible sync first
+  adds it to Audplexus. Previously known missing books are not backlog. Excluded
+  titles stay pending until included; manual individual downloads still work.
+- **All eligible missing books**: preserve the previous behavior by queueing
+  the eligible missing backlog when a sync finds books. This also includes
+  previously known titles.
+
+On upgrade, the old `sync_auto_queue_new` preference maps to **All eligible
+missing books** when enabled and **Off** when disabled, until a mode is saved.
+The `sync.auto_queue_new` config option is retained as a legacy alias; an
+explicit `sync.auto_queue_mode` takes precedence when no saved preference
+exists.
+
+In newly-discovered mode, first discoveries are stored durably. A future Audible
+release date delays queueing; after that date Audplexus attempts the download,
+but the date alone does not prove the title is available. If sync or queue
+insertion fails, pending discoveries remain for a later successful sync. If
+Audible still cannot provide a queued title, its failed job remains visible in
+Pipeline history.
+Use **Retry Failed** when a download job has failed.
+
+When a Quick or Full Sync starts with an empty Audplexus library and auto-queue
+is enabled, the interactive UI asks whether to skip auto-queue for this run or
+continue with the configured mode. Canceling leaves sync unstarted. Scheduled,
+setup-triggered, and other noninteractive syncs still run but skip auto-queue
+for that run; the saved preference is unchanged.
 
 To leave books in your library without automatically downloading them, select
 them in the Library and choose **Exclude from auto-download**. Select the page
@@ -32,7 +64,7 @@ if you cancel or the hold expires, and are discarded if you confirm exclusion.
 An individual manual download remains allowed.
 
 ![Library queue single action](./screenshots/library-queue-book-actions-queue.png)
-![Dashboard queue controls, showing the previous label](./screenshots/downloads-queue-controls-queue-all-new.png)
+![Dashboard queue controls, including Queue Missing](./screenshots/downloads-queue-controls-queue-all-new.png)
 
 ## Pipeline Stages
 

@@ -206,6 +206,26 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 		 RETURNING id`),
 		item.BookID, item.ASIN, item.Priority, item.Status, now, now, deferredToken).Scan(&item.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if automatic {
+			result, err := tx.ExecContext(ctx, s.query(
+				`UPDATE books SET auto_queue_discovery_pending = FALSE
+				 WHERE id = ? AND EXISTS (
+				   SELECT 1 FROM download_queue
+				   WHERE asin = ? AND status IN ('pending', 'active', 'reorganize', 'reorganizing')
+				 )`), item.BookID, item.ASIN)
+			if err != nil {
+				return false, fmt.Errorf("clear accepted discovery: %w", err)
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return false, fmt.Errorf("check accepted discovery: %w", err)
+			}
+			if n > 0 {
+				if err := tx.Commit(); err != nil {
+					return false, fmt.Errorf("commit existing automatic download: %w", err)
+				}
+			}
+		}
 		if !automatic && item.Status == DownloadStatusPending {
 			preserved, err := s.preserveDeferredManual(ctx, tx, item.BookID, item.ASIN, item.Priority)
 			if err != nil {
@@ -223,7 +243,11 @@ func (s autoDownloadStore) enqueue(ctx context.Context, item *DownloadQueue, aut
 		return false, fmt.Errorf("insert download: %w", err)
 	}
 	if item.Status == DownloadStatusPending {
-		if _, err := tx.ExecContext(ctx, s.query(`UPDATE books SET status = ?, updated_at = ? WHERE id = ?`),
+		update := `UPDATE books SET status = ?, updated_at = ?`
+		if automatic {
+			update += `, auto_queue_discovery_pending = FALSE`
+		}
+		if _, err := tx.ExecContext(ctx, s.query(update+` WHERE id = ?`),
 			BookStatusQueued, now, item.BookID); err != nil {
 			return false, fmt.Errorf("mark download queued: %w", err)
 		}

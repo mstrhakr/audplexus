@@ -462,7 +462,7 @@ func (s *Server) setupTemplates() {
 	base := template.Must(template.New("base").Funcs(funcMap).ParseFS(templateFS, "templates/base.html"))
 
 	// Parse all partial/fragment templates that may be referenced by page templates
-	partials := []string{"templates/library_table.html", "templates/library_row.html", "templates/book_detail_panel.html", "templates/book_detail_modal.html", "templates/settings_saved.html", "templates/sync_status.html", "templates/dashboard_summary.html", "templates/dashboard_downloads.html", "templates/destinations_new.html", "templates/destinations_form.html", "templates/destinations_delete.html", "templates/destinations_card.html", "templates/reorganize_modal.html", "templates/reorganize_preview.html", "templates/amazon_auth_flow.html", "templates/audible_reconnect.html"}
+	partials := []string{"templates/library_table.html", "templates/library_row.html", "templates/book_detail_panel.html", "templates/book_detail_modal.html", "templates/settings_saved.html", "templates/sync_status.html", "templates/dashboard_summary.html", "templates/dashboard_downloads.html", "templates/destinations_new.html", "templates/destinations_form.html", "templates/destinations_delete.html", "templates/destinations_card.html", "templates/reorganize_modal.html", "templates/reorganize_preview.html", "templates/amazon_auth_flow.html", "templates/audible_reconnect.html", "templates/sync_empty_library_warning.html"}
 	baseWithPartials := template.Must(template.Must(base.Clone()).ParseFS(templateFS, partials...))
 
 	r := &multiRender{templates: make(map[string]*template.Template)}
@@ -1358,7 +1358,7 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		"Total":                 total,
 		"Filter":                filter,
 		"Page":                  "library",
-		"BookActions":           buildLibraryBookActions(books, s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)),
+		"BookActions":           buildLibraryBookActions(books, s.autoQueueMode(ctx) == library.AutoQueueMissing),
 		"BookPresence":          s.computeBookPresence(ctx, books),
 		"StatusCounts":          counts,
 		"QueueableCount":        queueableCount,
@@ -1670,7 +1670,7 @@ func (s *Server) handleBookDetail(c *gin.Context) {
 		"BookFiles":               files,
 		"BookFileCount":           len(files),
 		"BookFileInfo":            fileInfo,
-		"BookAction":              buildLibraryBookActions([]database.Book{*book}, s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false))[book.ID],
+		"BookAction":              buildLibraryBookActions([]database.Book{*book}, s.autoQueueMode(ctx) == library.AutoQueueMissing)[book.ID],
 		"BookDestinationStatuses": s.bookDestinationStatuses(ctx, book.ID),
 		"BookAccountNames":        detailAccounts[book.ID],
 	}
@@ -2268,7 +2268,7 @@ func (s *Server) settingsPageData(ctx context.Context) gin.H {
 	syncSchedule, _ := s.db.GetSetting(ctx, "sync_schedule")
 	syncEnabled := s.settingBool(ctx, "sync_enabled", true)
 	syncMode := s.settingString(ctx, "sync_mode", "full")
-	syncAutoQueueNew := s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)
+	syncAutoQueueMode := s.autoQueueMode(ctx)
 	coverageBasis := s.coverageBasis(ctx)
 	outputFormat, _ := s.db.GetSetting(ctx, "output_format")
 	if outputFormat == "" {
@@ -2329,7 +2329,7 @@ func (s *Server) settingsPageData(ctx context.Context) gin.H {
 		"SyncSchedule":         syncSchedule,
 		"SyncEnabled":          syncEnabled,
 		"SyncMode":             syncMode,
-		"SyncAutoQueueNew":     syncAutoQueueNew,
+		"SyncAutoQueueMode":    string(syncAutoQueueMode),
 		"CoverageBasis":        coverageBasis,
 		"OutputFormat":         outputFormat,
 		"NativeAudiobooksPath": hostPath,
@@ -2779,6 +2779,23 @@ func (s *Server) settingBool(ctx context.Context, key string, defaultVal bool) b
 	return v == "true" || v == "1"
 }
 
+func (s *Server) resolveAutoQueueMode(ctx context.Context) (library.AutoQueueMode, error) {
+	fallback := library.AutoQueueOff
+	if s.sched != nil {
+		fallback = s.sched.AutoQueueMode()
+	}
+	return library.ResolveAutoQueueMode(ctx, s.db, fallback)
+}
+
+func (s *Server) autoQueueMode(ctx context.Context) library.AutoQueueMode {
+	mode, err := s.resolveAutoQueueMode(ctx)
+	if err != nil {
+		webLog.Error().Err(err).Msg("failed to resolve auto-queue mode")
+		return library.AutoQueueOff
+	}
+	return mode
+}
+
 func (s *Server) settingString(ctx context.Context, key, defaultVal string) string {
 	v, _ := s.db.GetSetting(ctx, key)
 	v = strings.TrimSpace(v)
@@ -2912,6 +2929,70 @@ func (s *Server) triggerSync(c *gin.Context, mode library.SyncMode) {
 		return
 	}
 
+	autoQueueMode, err := s.resolveAutoQueueMode(c.Request.Context())
+	if err != nil {
+		webLog.Error().Err(err).Msg("failed to resolve auto-queue mode before sync")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check auto-queue settings"})
+		return
+	}
+	choice := c.PostForm("empty_library_auto_queue_choice")
+	interactive := c.GetHeader("HX-Request") == "true"
+	emptyLibrary := false
+	if autoQueueMode != library.AutoQueueOff {
+		emptyLibrary, err = s.downloads.LibraryIsEmpty(c.Request.Context())
+		if err != nil {
+			webLog.Error().Err(err).Msg("failed to check library before sync")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check whether the library is empty"})
+			return
+		}
+	}
+	showWarning, skipAutoQueue, decisionErr := emptyLibraryQueueDecision(autoQueueMode, emptyLibrary, interactive, choice)
+	if decisionErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid empty-library auto-queue choice"})
+		return
+	}
+	if showWarning {
+		c.HTML(http.StatusOK, "sync_empty_library_warning.html", gin.H{"SyncURL": syncTriggerURL(mode), "Mode": string(autoQueueMode)})
+		return
+	}
+	if emptyLibrary && skipAutoQueue {
+		webLog.Warn().Str("mode", string(mode)).Str("auto_queue_mode", string(autoQueueMode)).
+			Msg("empty-library sync will run without auto-queueing")
+	}
+	s.runManualSync(mode, autoQueueMode, skipAutoQueue)
+	if c.GetHeader("HX-Request") == "true" {
+		started := s.sync.GetProgress()
+		c.HTML(http.StatusOK, "sync_status.html", s.syncStatusData(started))
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"status": "started", "mode": string(mode)})
+}
+
+func syncTriggerURL(mode library.SyncMode) string {
+	if mode == library.SyncModeQuick {
+		return "/api/sync/quick"
+	}
+	return "/api/sync/full"
+}
+
+func emptyLibraryQueueDecision(mode library.AutoQueueMode, emptyLibrary, interactive bool, choice string) (bool, bool, error) {
+	if choice != "" && choice != "skip" && choice != "continue" {
+		return false, false, fmt.Errorf("invalid empty-library auto-queue choice")
+	}
+	if mode == library.AutoQueueOff {
+		return false, false, nil
+	}
+	if emptyLibrary && interactive && choice == "" {
+		return true, false, nil
+	}
+	skip := emptyLibrary && !interactive
+	if choice == "skip" {
+		skip = true
+	}
+	return false, skip, nil
+}
+
+func (s *Server) runManualSync(mode library.SyncMode, autoQueueMode library.AutoQueueMode, skipAutoQueue bool) {
 	go func() {
 		var added int
 		var err error
@@ -2930,22 +3011,21 @@ func (s *Server) triggerSync(c *gin.Context, mode library.SyncMode) {
 		}
 		webLog.Info().Int("added", added).Str("mode", string(mode)).Msg("manual sync complete")
 
-		if added > 0 && s.settingBool(context.Background(), library.SettingKeyAutoQueueNewBooks, false) {
-			queued, qErr := s.downloads.QueueNewBooks(context.Background())
-			if qErr != nil {
-				webLog.Error().Err(qErr).Int("added", added).Msg("failed to auto-queue new books after manual sync")
-				return
-			}
-			webLog.Info().Int("added", added).Int("queued", queued).Msg("auto-queued new books after manual sync")
+		if skipAutoQueue {
+			webLog.Info().Str("auto_queue_mode", string(autoQueueMode)).Msg("skipped auto-queue for this empty-library sync")
+			return
+		}
+		queued, qErr := s.downloads.QueueAfterSync(context.Background(), autoQueueMode, added)
+		if qErr != nil {
+			webLog.Error().Err(qErr).Int("added", added).Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).
+				Msg("failed to auto-queue books after manual sync")
+			return
+		}
+		if queued > 0 {
+			webLog.Info().Int("added", added).Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).
+				Msg("auto-queued books after manual sync")
 		}
 	}()
-
-	if c.GetHeader("HX-Request") == "true" {
-		started := s.sync.GetProgress()
-		c.HTML(http.StatusOK, "sync_status.html", s.syncStatusData(started))
-		return
-	}
-	c.JSON(http.StatusAccepted, gin.H{"status": "started", "mode": string(mode)})
 }
 
 // syncStatusData converts a SyncProgress into template data.
@@ -3288,14 +3368,14 @@ func isPlexScanActive(activities []plexActivity, identifiers []string) bool {
 	return false
 }
 
-// handleQueueAll queues all new books for download.
+// handleQueueAll queues all eligible missing books for download.
 func (s *Server) handleQueueAll(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	count, err := s.downloads.QueueNewBooks(ctx)
 	if err != nil {
 		webLog.Error().Err(err).Msg("failed to queue new books")
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "queued": count})
 		return
 	}
 
@@ -3533,6 +3613,21 @@ func (s *Server) handleSSE(c *gin.Context) {
 // handleSaveSettings saves settings from the settings form.
 func (s *Server) handleSaveSettings(c *gin.Context) {
 	ctx := c.Request.Context()
+	autoQueueMode, autoQueueModeSet := library.AutoQueueOff, false
+	if _, ok := c.GetPostForm("sync_auto_queue_mode_sent"); ok {
+		var valid bool
+		autoQueueMode, valid = library.ParseAutoQueueMode(c.PostForm("sync_auto_queue_mode"))
+		if !valid {
+			c.String(http.StatusBadRequest, "invalid auto-queue mode")
+			return
+		}
+		autoQueueModeSet = true
+	} else if _, ok := c.GetPostForm("sync_auto_queue_new_sent"); ok {
+		autoQueueModeSet = true
+		if c.PostForm("sync_auto_queue_new") == "true" {
+			autoQueueMode = library.AutoQueueMissing
+		}
+	}
 	restartRequired := false
 
 	setSetting := func(key, value string) bool {
@@ -3563,10 +3658,13 @@ func (s *Server) handleSaveSettings(c *gin.Context) {
 			scheduleChanged = true
 		}
 	}
-	if _, ok := c.GetPostForm("sync_auto_queue_new_sent"); ok {
-		enabled := c.PostForm("sync_auto_queue_new") == "true"
-		if setSetting(library.SettingKeyAutoQueueNewBooks, strconv.FormatBool(enabled)) && s.sched != nil {
-			s.sched.SetAutoQueueNew(enabled)
+	if autoQueueModeSet {
+		changed := setSetting(library.SettingKeyAutoQueueMode, string(autoQueueMode))
+		_ = setSetting(library.SettingKeyAutoQueueNewBooks, strconv.FormatBool(autoQueueMode == library.AutoQueueMissing))
+		if changed || s.autoQueueMode(ctx) == autoQueueMode {
+			if s.sched != nil {
+				s.sched.SetAutoQueueMode(autoQueueMode)
+			}
 		}
 	}
 	if mode := strings.TrimSpace(c.PostForm("sync_mode")); mode != "" {
@@ -4424,7 +4522,7 @@ func (s *Server) handleDeleteBookMedia(c *gin.Context) {
 		return
 	}
 
-	autoQueueNew := s.settingBool(ctx, library.SettingKeyAutoQueueNewBooks, false)
+	autoQueueNew := s.autoQueueMode(ctx) == library.AutoQueueMissing
 	queued := false
 	if autoQueueNew {
 		var err error

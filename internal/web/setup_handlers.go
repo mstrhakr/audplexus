@@ -244,31 +244,54 @@ func (s *Server) setupURLFor(ctx context.Context, kind string) string {
 // nothing to sync against.
 func (s *Server) handleSetupFinish(c *gin.Context) {
 	ctx := c.Request.Context()
+	autoQueueMode, ok := library.ParseAutoQueueMode(c.PostForm("auto_queue_mode"))
+	if !ok {
+		c.String(http.StatusBadRequest, "invalid auto-queue mode")
+		return
+	}
+	if err := s.db.SetSetting(ctx, library.SettingKeyAutoQueueMode, string(autoQueueMode)); err != nil {
+		webLog.Error().Err(err).Msg("failed to save setup auto-queue mode")
+		c.String(http.StatusInternalServerError, "failed to save auto-queue mode")
+		return
+	}
+	if err := s.db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, strconv.FormatBool(autoQueueMode == library.AutoQueueMissing)); err != nil {
+		webLog.Error().Err(err).Msg("failed to save legacy auto-queue setting")
+	}
 	_ = s.setOnboarded(ctx, true)
-
-	// Persist the "automatically download new books" choice from the final
-	// step. An unchecked toggle submits nothing, so absence means off.
-	autoDownload := c.PostForm("auto_queue_new") == "true"
-	_ = s.db.SetSetting(ctx, library.SettingKeyAutoQueueNewBooks, strconv.FormatBool(autoDownload))
 	if s.sched != nil {
-		s.sched.SetAutoQueueNew(autoDownload)
+		s.sched.SetAutoQueueMode(autoQueueMode)
 	}
 
 	if s.audibleAuthenticated() {
 		// Fire-and-forget — sync runs asynchronously; UI will show progress
 		// via the existing /api/sync/status polling on the dashboard.
 		go func() {
+			skipAutoQueue := false
+			if autoQueueMode != library.AutoQueueOff {
+				empty, err := s.downloads.LibraryIsEmpty(context.Background())
+				if err != nil {
+					webLog.Error().Err(err).Msg("setup: cannot check whether library is empty; skipping auto-queue")
+					skipAutoQueue = true
+				} else if empty {
+					skipAutoQueue = true
+					webLog.Warn().Str("auto_queue_mode", string(autoQueueMode)).
+						Msg("setup first sync has an empty library; skipping auto-queue without changing the setting")
+				}
+			}
 			added, err := s.sync.QuickSync(context.Background())
 			if err != nil {
 				webLog.Warn().Err(err).Msg("setup: first quick sync failed")
 				return
 			}
-			if autoDownload && added > 0 {
-				if queued, qErr := s.downloads.QueueNewBooks(context.Background()); qErr != nil {
-					webLog.Warn().Err(qErr).Int("added", added).Msg("setup: failed to auto-queue new books after first quick sync")
-				} else {
-					webLog.Info().Int("added", added).Int("queued", queued).Msg("setup: auto-queued new books after first quick sync")
-				}
+			if skipAutoQueue {
+				return
+			}
+			if queued, qErr := s.downloads.QueueAfterSync(context.Background(), autoQueueMode, added); qErr != nil {
+				webLog.Warn().Err(qErr).Int("added", added).Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).
+					Msg("setup: failed to auto-queue books after first quick sync")
+			} else if queued > 0 {
+				webLog.Info().Int("added", added).Int("queued", queued).Str("auto_queue_mode", string(autoQueueMode)).
+					Msg("setup: auto-queued books after first quick sync")
 			}
 		}()
 	}

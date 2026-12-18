@@ -1394,6 +1394,34 @@ func (dm *DownloadManager) QueueNewBooks(ctx context.Context) (int, error) {
 	return dm.QueueNewBooksLimit(ctx, 0) // 0 means unlimited (for backward compat)
 }
 
+// LibraryIsEmpty reports whether Audible books have been synced locally.
+func (dm *DownloadManager) LibraryIsEmpty(ctx context.Context) (bool, error) {
+	_, count, err := dm.db.ListBooks(ctx, database.BookFilter{Limit: 1})
+	if err != nil {
+		return false, fmt.Errorf("check local library: %w", err)
+	}
+	return count == 0, nil
+}
+
+// QueueAfterSync applies the configured auto-queue policy after a successful
+// sync. Discovery mode also checks older pending discoveries whose release
+// dates have passed.
+func (dm *DownloadManager) QueueAfterSync(ctx context.Context, mode AutoQueueMode, added int) (int, error) {
+	switch mode {
+	case AutoQueueOff:
+		return 0, nil
+	case AutoQueueDiscovered:
+		return dm.QueueDiscoveredBooks(ctx)
+	case AutoQueueMissing:
+		if added == 0 {
+			return 0, nil
+		}
+		return dm.QueueNewBooks(ctx)
+	default:
+		return 0, fmt.Errorf("invalid auto-queue mode %q", mode)
+	}
+}
+
 // QueueNewBooksLimit queues books with "new" status for download, respecting a limit.
 // If limit <= 0, queues all new books.
 func (dm *DownloadManager) QueueNewBooksLimit(ctx context.Context, limit int) (int, error) {
@@ -1401,21 +1429,19 @@ func (dm *DownloadManager) QueueNewBooksLimit(ctx context.Context, limit int) (i
 
 	status := database.BookStatusNew
 	excluded := false
-	books, _, err := dm.db.ListBooks(ctx, database.BookFilter{Status: &status, ExcludeAutoDownload: &excluded, Limit: 1000})
+	filter := database.BookFilter{Status: &status, ExcludeAutoDownload: &excluded, Limit: limit}
+	books, _, err := dm.db.ListBooks(ctx, filter)
 	if err != nil {
 		return 0, err
 	}
 
-	// Apply limit if specified
-	if limit > 0 && len(books) > limit {
-		books = books[:limit]
-	}
-
 	queued := 0
+	var queueErrors []error
 	for _, book := range books {
 		didQueue, err := dm.queueBook(ctx, book.ID, book.ASIN, 0, true)
 		if err != nil {
 			dlLog.Error().Err(err).Str("asin", book.ASIN).Msg("failed to queue book")
+			queueErrors = append(queueErrors, fmt.Errorf("queue %s: %w", book.ASIN, err))
 			continue
 		}
 		if didQueue {
@@ -1423,7 +1449,56 @@ func (dm *DownloadManager) QueueNewBooksLimit(ctx context.Context, limit int) (i
 			queued++
 		}
 	}
-	return queued, nil
+	return queued, errors.Join(queueErrors...)
+}
+
+// QueueDiscoveredBooks queues pending first-discovery records once their
+// Audible release date is no longer in the future. Passing that date only
+// permits an attempt; Audible remains authoritative about availability.
+func (dm *DownloadManager) QueueDiscoveredBooks(ctx context.Context) (int, error) {
+	status := database.BookStatusNew
+	pending := true
+	books, _, err := dm.db.ListBooks(ctx, database.BookFilter{
+		Status: &status, AutoQueueDiscoveryPending: &pending,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list pending discoveries: %w", err)
+	}
+
+	now := time.Now()
+	queued := 0
+	var queueErrors []error
+	for _, book := range books {
+		didQueue, err := dm.queueDiscoveredBook(ctx, book, now)
+		if err != nil {
+			dlLog.Error().Err(err).Str("asin", book.ASIN).Msg("failed to queue discovered book")
+			queueErrors = append(queueErrors, fmt.Errorf("queue discovered book %s: %w", book.ASIN, err))
+			continue
+		}
+		if didQueue {
+			queued++
+		}
+	}
+	return queued, errors.Join(queueErrors...)
+}
+
+func (dm *DownloadManager) QueueDiscoveredBookByID(ctx context.Context, bookID int64) (bool, error) {
+	book, err := dm.db.GetBook(ctx, bookID)
+	if err != nil {
+		return false, fmt.Errorf("load discovered book: %w", err)
+	}
+	if book == nil {
+		return false, fmt.Errorf("discovered book %d not found", bookID)
+	}
+	return dm.queueDiscoveredBook(ctx, *book, time.Now())
+}
+
+func (dm *DownloadManager) queueDiscoveredBook(ctx context.Context, book database.Book, now time.Time) (bool, error) {
+	if !book.AutoQueueDiscoveryPending || book.Status != database.BookStatusNew ||
+		book.ExcludeAutoDownload || book.ReleaseDate.After(now) {
+		return false, nil
+	}
+	return dm.QueueAutomaticBookByID(ctx, book.ID, 0)
 }
 
 // RefillQueue checks if more books should be queued and queues them up to the limit.

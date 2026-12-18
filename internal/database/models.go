@@ -13,29 +13,30 @@ var ErrDuplicateUser = errors.New("user with that username already exists")
 
 // Book represents an audiobook in the local database.
 type Book struct {
-	ID             int64      `json:"id"`
-	ASIN           string     `json:"asin"`
-	Title          string     `json:"title"`
-	Author         string     `json:"author"`
-	AuthorASIN     string     `json:"author_asin"`
-	Narrator       string     `json:"narrator"`
-	Publisher      string     `json:"publisher"`
-	Language       string     `json:"language"`
-	Description    string     `json:"description"`
-	Duration       int64      `json:"duration"` // seconds
-	Series         string     `json:"series"`
-	SeriesPosition string     `json:"series_position"`
-	CoverURL       string     `json:"cover_url"`
-	PurchaseDate   time.Time  `json:"purchase_date"`
-	ReleaseDate    time.Time  `json:"release_date"`
-	DRMType        string     `json:"drm_type"` // "Adrm" or "Mpeg"
-	Status             BookStatus `json:"status"`
-	UnavailableReason  string     `json:"unavailable_reason,omitempty"`
-	ExcludeAutoDownload bool      `json:"exclude_auto_download"`
-	FilePath           string     `json:"file_path"`
-	FileSize           int64      `json:"file_size"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID                        int64      `json:"id"`
+	ASIN                      string     `json:"asin"`
+	Title                     string     `json:"title"`
+	Author                    string     `json:"author"`
+	AuthorASIN                string     `json:"author_asin"`
+	Narrator                  string     `json:"narrator"`
+	Publisher                 string     `json:"publisher"`
+	Language                  string     `json:"language"`
+	Description               string     `json:"description"`
+	Duration                  int64      `json:"duration"` // seconds
+	Series                    string     `json:"series"`
+	SeriesPosition            string     `json:"series_position"`
+	CoverURL                  string     `json:"cover_url"`
+	PurchaseDate              time.Time  `json:"purchase_date"`
+	ReleaseDate               time.Time  `json:"release_date"`
+	DRMType                   string     `json:"drm_type"` // "Adrm" or "Mpeg"
+	Status                    BookStatus `json:"status"`
+	UnavailableReason         string     `json:"unavailable_reason,omitempty"`
+	ExcludeAutoDownload       bool       `json:"exclude_auto_download"`
+	AutoQueueDiscoveryPending bool       `json:"-"`
+	FilePath                  string     `json:"file_path"`
+	FileSize                  int64      `json:"file_size"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
 
 	// AccountID is the Audible account this book was synced from. It is NOT
 	// populated by the normal book scans (to keep those hot paths untouched);
@@ -289,4 +290,3 @@ type BookDestination struct {
 	// Empty string when no outcomes recorded yet.
 	PerOpOutcomes string `json:"per_op_outcomes,omitempty"`
 }
-

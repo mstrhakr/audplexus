@@ -1,0 +1,20 @@
+<div class="sync-status-container" role="alert">
+    <strong>Audplexus has no books yet.</strong>
+    <p>
+        Continuing will use the configured <b>{{if eq .Mode "discovered"}}newly discovered{{else}}all eligible missing books{{end}}</b>
+        auto-queue mode. Since this is the first sync, that could queue most or all of your Audible library.
+        Skipping applies only to this sync and does not change Settings.
+    </p>
+    <div class="actions">
+        <form hx-post="{{.SyncURL}}" hx-target="#sync-status" hx-swap="innerHTML">
+            <input type="hidden" name="empty_library_auto_queue_choice" value="skip">
+            <button type="submit" class="btn btn-secondary">Sync without auto-queue</button>
+        </form>
+        <form hx-post="{{.SyncURL}}" hx-target="#sync-status" hx-swap="innerHTML">
+            <input type="hidden" name="empty_library_auto_queue_choice" value="continue">
+            <button type="submit" class="btn btn-primary">Continue with auto-queue</button>
+        </form>
+        <button type="button" class="btn btn-ghost"
+                hx-get="/api/sync/status" hx-target="#sync-status" hx-swap="innerHTML">Cancel</button>
+    </div>
+</div>

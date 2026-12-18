@@ -133,8 +133,9 @@ type Database interface {
 
 // BookFilter defines parameters for listing books.
 type BookFilter struct {
-	Status              *BookStatus
-	ExcludeAutoDownload *bool
+	Status                    *BookStatus
+	ExcludeAutoDownload       *bool
+	AutoQueueDiscoveryPending *bool
 	// ExcludeStatuses filters out rows whose status matches any listed value.
 	// Used by derived UI buckets such as "available" = all minus unavailable.
 	ExcludeStatuses []BookStatus

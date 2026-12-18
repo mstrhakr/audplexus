@@ -9,8 +9,7 @@ import (
 )
 
 // TestTemplatesParseAndRenderReorganizePreview ensures every embedded template
-// parses (setupTemplates panics on error) and that the reorganize preview
-// partial renders standalone the way the HTMX endpoint serves it.
+// parses and renders the reorganize preview and sync warning partials.
 func TestTemplatesParseAndRenderReorganizePreview(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	s := &Server{router: gin.New()}
@@ -55,5 +54,21 @@ func TestTemplatesParseAndRenderReorganizePreview(t *testing.T) {
 	}
 	if body := w.Body.String(); !strings.Contains(body, "nothing to reorganize") || strings.Contains(body, "reorg-confirm-btn") {
 		t.Fatalf("empty plan should render no-op state without apply button:\n%s", body)
+	}
+
+	s.router.GET("/sync-warning", func(c *gin.Context) {
+		c.HTML(200, "sync_empty_library_warning.html", gin.H{
+			"SyncURL": "/api/sync/quick", "Mode": "discovered",
+		})
+	})
+	w = httptest.NewRecorder()
+	s.router.ServeHTTP(w, httptest.NewRequest("GET", "/sync-warning", nil))
+	if w.Code != 200 {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"newly discovered", "Sync without auto-queue", "Continue with auto-queue", `value="skip"`, `value="continue"`, "Cancel"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("rendered sync warning missing %q:\n%s", want, w.Body.String())
+		}
 	}
 }

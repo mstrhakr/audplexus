@@ -227,7 +227,7 @@ func main() {
 	if cfg.Sync.Mode != "" {
 		sched.SetSyncMode(cfg.Sync.Mode)
 	}
-	sched.SetAutoQueueNew(cfg.Sync.AutoQueueNew)
+	sched.SetAutoQueueMode(library.AutoQueueMode(cfg.Sync.AutoQueueMode))
 	if cfg.Sync.Enabled && cfg.Sync.Schedule != "" {
 		if err := sched.SetSyncSchedule(cfg.Sync.Schedule); err != nil {
 			log.Error().Err(err).Str("schedule", cfg.Sync.Schedule).Msg("invalid sync schedule")
@@ -369,7 +369,26 @@ func applyDBSettings(db database.Database, cfg *config.Config) {
 	cfg.Sync.Schedule = resolveStringSetting(ctx, db, "sync_schedule", cfg.Sync.Schedule)
 	cfg.Sync.Enabled = resolveBoolSetting(ctx, db, "sync_enabled", cfg.Sync.Enabled)
 	cfg.Sync.Mode = resolveStringSetting(ctx, db, "sync_mode", cfg.Sync.Mode)
-	cfg.Sync.AutoQueueNew = resolveBoolSetting(ctx, db, library.SettingKeyAutoQueueNewBooks, cfg.Sync.AutoQueueNew)
+	fallbackAutoQueueMode := library.AutoQueueOff
+	if cfg.Sync.AutoQueueMode != "" {
+		if mode, ok := library.ParseAutoQueueMode(cfg.Sync.AutoQueueMode); ok {
+			fallbackAutoQueueMode = mode
+		} else {
+			log.Error().Str("mode", cfg.Sync.AutoQueueMode).Msg("invalid configured auto-queue mode; falling back to legacy setting")
+			if cfg.Sync.AutoQueueNew {
+				fallbackAutoQueueMode = library.AutoQueueMissing
+			}
+		}
+	} else if cfg.Sync.AutoQueueNew {
+		fallbackAutoQueueMode = library.AutoQueueMissing
+	}
+	if mode, err := library.ResolveAutoQueueMode(ctx, db, fallbackAutoQueueMode); err != nil {
+		log.Error().Err(err).Msg("failed to resolve auto-queue mode")
+		cfg.Sync.AutoQueueMode = string(fallbackAutoQueueMode)
+	} else {
+		cfg.Sync.AutoQueueMode = string(mode)
+	}
+	cfg.Sync.AutoQueueNew = cfg.Sync.AutoQueueMode == string(library.AutoQueueMissing)
 
 	cfg.Download.DownloadConcurrency = resolveIntSetting(ctx, db, "download_concurrency", cfg.Download.DownloadConcurrency)
 	cfg.Download.DecryptConcurrency = resolveIntSetting(ctx, db, "decrypt_concurrency", cfg.Download.DecryptConcurrency)

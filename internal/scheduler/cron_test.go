@@ -17,20 +17,28 @@ func TestNewDefaults(t *testing.T) {
 	if s.syncMode != library.SyncModeFull {
 		t.Fatalf("default syncMode = %q, want %q", s.syncMode, library.SyncModeFull)
 	}
-	if s.autoQueue {
-		t.Fatalf("default autoQueue = true, want false")
+	if s.autoQueue != library.AutoQueueOff {
+		t.Fatalf("default autoQueue = %q, want off", s.autoQueue)
 	}
 }
 
 func TestSetAutoQueueNew(t *testing.T) {
 	s := New(nil, nil)
 	s.SetAutoQueueNew(true)
-	if !s.autoQueue {
-		t.Fatalf("autoQueue should be true")
+	if s.autoQueue != library.AutoQueueMissing {
+		t.Fatalf("autoQueue = %q, want missing", s.autoQueue)
 	}
 	s.SetAutoQueueNew(false)
-	if s.autoQueue {
-		t.Fatalf("autoQueue should be false")
+	if s.autoQueue != library.AutoQueueOff {
+		t.Fatalf("autoQueue = %q, want off", s.autoQueue)
+	}
+}
+
+func TestSetAutoQueueMode(t *testing.T) {
+	s := New(nil, nil)
+	s.SetAutoQueueMode(library.AutoQueueDiscovered)
+	if s.autoQueue != library.AutoQueueDiscovered {
+		t.Fatalf("autoQueue = %q, want discovered", s.autoQueue)
 	}
 }
 

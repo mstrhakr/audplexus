@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,14 @@ import (
 
 	"github.com/mstrhakr/audplexus/internal/database"
 )
+
+type automaticEnqueueFailureDB struct {
+	database.Database
+}
+
+func (automaticEnqueueFailureDB) EnqueueAutomaticDownload(context.Context, *database.DownloadQueue) (bool, error) {
+	return false, errors.New("enqueue unavailable")
+}
 
 func TestActivePipelineItemsIncludesConversionButNotWaitingWork(t *testing.T) {
 	manager := NewDownloadManager(nil, nil, nil, nil, nil, "", "", "", false, 1, 1, 1, nil, nil)
@@ -32,6 +41,7 @@ func TestQueueNewBooksSkipsExcludedBacklogBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { db.Close() })
 	if err := db.Migrate(); err != nil {
 		t.Fatal(err)
@@ -96,5 +106,84 @@ func TestQueueNewBooksSkipsExcludedBacklogBeforeLimit(t *testing.T) {
 	got, err := db.GetBook(ctx, first.ID)
 	if err != nil || !got.ExcludeAutoDownload {
 		t.Fatalf("manual download cleared exclusion: %+v, %v", got, err)
+	}
+}
+
+func TestQueueDiscoveredBooksDefersFutureReleaseAndKeepsPendingOnFailure(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	makeBook := func(asin string, releaseDate time.Time, pending bool) *database.Book {
+		book := &database.Book{
+			ASIN: asin, Title: asin, Status: database.BookStatusNew, ReleaseDate: releaseDate,
+			AutoQueueDiscoveryPending: pending,
+		}
+		var err error
+		if pending {
+			err = db.UpsertBookFromSync(ctx, book, nil)
+		} else {
+			err = db.UpsertBook(ctx, book)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return book
+	}
+
+	backlog := makeBook("BACKLOG", time.Now().Add(-time.Hour), false)
+	ready := makeBook("DISCOVERED_READY", time.Now().Add(-time.Hour), true)
+	preorder := makeBook("DISCOVERED_PREORDER", time.Now().Add(24*time.Hour), true)
+	excluded := makeBook("DISCOVERED_EXCLUDED", time.Now().Add(-time.Hour), true)
+	if _, err := db.PrepareDownloadExclusion(ctx, []int64{excluded.ID}, "excluded", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FinishDownloadExclusion(ctx, "excluded", true, false); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewDownloadManager(db, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+	queued, err := manager.QueueDiscoveredBooks(ctx)
+	if err != nil || queued != 1 {
+		t.Fatalf("first discovery queue = %d, %v; want only ready title", queued, err)
+	}
+	if jobs, err := db.ListDownloads(ctx, nil); err != nil || len(jobs) != 1 || jobs[0].BookID != ready.ID {
+		t.Fatalf("first discovery jobs = %+v, %v", jobs, err)
+	}
+	for _, id := range []int64{preorder.ID, excluded.ID} {
+		book, err := db.GetBook(ctx, id)
+		if err != nil || book == nil || !book.AutoQueueDiscoveryPending {
+			t.Fatalf("pending book %d = %+v, %v", id, book, err)
+		}
+	}
+
+	preorder, _ = db.GetBook(ctx, preorder.ID)
+	preorder.ReleaseDate = time.Now().Add(-time.Hour)
+	status := database.BookStatusNew
+	if err := db.UpsertBookFromSync(ctx, preorder, &status); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RestoreAutomaticDownloads(ctx, []int64{excluded.ID}); err != nil {
+		t.Fatal(err)
+	}
+	queued, err = manager.QueueDiscoveredBooks(ctx)
+	if err != nil || queued != 2 {
+		t.Fatalf("queue after release and inclusion = %d, %v; want 2", queued, err)
+	}
+	if jobs, err := db.ListDownloads(ctx, nil); err != nil || len(jobs) != 3 {
+		t.Fatalf("all discovery jobs = %+v, %v", jobs, err)
+	}
+	backlogAfter, err := db.GetBook(ctx, backlog.ID)
+	if err != nil || backlogAfter.Status != database.BookStatusNew {
+		t.Fatalf("backlog book was automatically queued: %+v, %v", backlogAfter, err)
+	}
+
+	failedDB := automaticEnqueueFailureDB{Database: db}
+	failedBook := makeBook("DISCOVERED_QUEUE_ERROR", time.Time{}, true)
+	failedManager := NewDownloadManager(failedDB, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+	if queued, err := failedManager.QueueDiscoveredBooks(ctx); err == nil || queued != 0 {
+		t.Fatalf("failed queue = %d, %v; want reported error", queued, err)
+	}
+	failedBook, err = db.GetBook(ctx, failedBook.ID)
+	if err != nil || failedBook == nil || !failedBook.AutoQueueDiscoveryPending {
+		t.Fatalf("discovery pending after enqueue error = %+v, %v", failedBook, err)
 	}
 }

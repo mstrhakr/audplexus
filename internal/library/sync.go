@@ -295,19 +295,23 @@ func (s *SyncService) SetAccountManager(m *AccountManager) { s.accounts = m }
 // books.account_id (download routing — the account whose client passed the
 // entitlement check), and the full owner set into book_audible_accounts (UI
 // display + filtering). No-op for the legacy single-account path.
-func (s *SyncService) stampBookAccounts(ctx context.Context, asin, primaryID string, allOwners []string) {
+func (s *SyncService) stampBookAccounts(ctx context.Context, asin, primaryID string, allOwners []string) error {
 	if primaryID == "" {
-		return
+		return nil
 	}
+	var stampErr error
 	if err := s.db.SetBookAccount(ctx, asin, primaryID); err != nil {
 		syncLog.Warn().Err(err).Str("asin", asin).Str("account_id", primaryID).Msg("failed to stamp book account")
+		stampErr = errors.Join(stampErr, fmt.Errorf("stamp primary account for %s: %w", asin, err))
 	}
 	if len(allOwners) == 0 {
 		allOwners = []string{primaryID}
 	}
 	if err := s.db.ReplaceBookAccounts(ctx, asin, allOwners); err != nil {
 		syncLog.Warn().Err(err).Str("asin", asin).Msg("failed to record book account owners")
+		stampErr = errors.Join(stampErr, fmt.Errorf("stamp owners for %s: %w", asin, err))
 	}
+	return stampErr
 }
 
 // SetAudnexusClient wires the audnexus client used by Metadata Repair
@@ -1300,6 +1304,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 	keepASIN := make(map[string]struct{})
 	dbWriteTimeMs := int64(0)
 	lastProgressEmit := 0
+	var processingErr error
 
 	for _, entry := range entries {
 		item := entry.item
@@ -1340,8 +1345,25 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 			book.Status = database.BookStatusUnavailable
 			book.UnavailableReason = reason
 			existing, exErr := s.db.GetBookByASIN(ctx, book.ASIN)
+			if exErr != nil {
+				processingErr = errors.Join(processingErr, fmt.Errorf("check existing book %s: %w", book.ASIN, exErr))
+				scanned++
+				noteAccountScan(entry.accountID)
+				s.mu.Lock()
+				s.progress.BooksScanned = scanned
+				s.progress.BooksAdded = added
+				for i := range s.progress.Phases {
+					if s.progress.Phases[i].Name == PhaseAudibleSync {
+						setPhaseProgress(&s.progress.Phases[i], scanned, total, false, s.progress.Phases[i].Status)
+						break
+					}
+				}
+				s.emitLocked()
+				s.mu.Unlock()
+				continue
+			}
 			var observedStatus *database.BookStatus
-			if exErr == nil && existing != nil {
+			if existing != nil {
 				observedStatus = &existing.Status
 			}
 			if exErr == nil && existing != nil && existing.FilePath != "" {
@@ -1352,13 +1374,19 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 				book.FilePath = existing.FilePath
 				book.FileSize = existing.FileSize
 			}
+			if existing == nil {
+				book.AutoQueueDiscoveryPending = true
+			}
 			syncLog.Debug().Str("asin", book.ASIN).Str("content_type", item.ContentType).Msg("recording non-downloadable item as unavailable")
 			if err := s.db.UpsertBookFromSync(ctx, &book, observedStatus); err != nil {
 				syncLog.Error().Err(err).Str("asin", book.ASIN).Msg("failed to upsert non-downloadable item")
+				processingErr = errors.Join(processingErr, fmt.Errorf("upsert non-downloadable book %s: %w", book.ASIN, err))
 			} else {
-				s.stampBookAccounts(ctx, book.ASIN, entry.accountID, owners[book.ASIN])
+				if err := s.stampBookAccounts(ctx, book.ASIN, entry.accountID, owners[book.ASIN]); err != nil {
+					processingErr = errors.Join(processingErr, err)
+				}
 				keepASIN[book.ASIN] = struct{}{}
-				if exErr == nil && existing == nil {
+				if existing == nil {
 					added++
 					perAdded[entry.accountID]++
 				}
@@ -1387,6 +1415,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 
 		if err != nil {
 			syncLog.Error().Err(err).Str("asin", book.ASIN).Int("db_ms", int(dbCheckMs)).Msg("failed to check existing book")
+			processingErr = errors.Join(processingErr, fmt.Errorf("check existing book %s: %w", book.ASIN, err))
 			scanned++
 			noteAccountScan(entry.accountID)
 			s.mu.Lock()
@@ -1403,9 +1432,8 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 			continue
 		}
 
-		keepASIN[book.ASIN] = struct{}{}
-
 		// Preserve local status, denial reason, and file metadata for existing books.
+		isNew := existing == nil
 		if existing != nil {
 			if existing.Status == database.BookStatusUnavailable && existing.FilePath == "" &&
 				isNotDownloadableReason(existing.UnavailableReason) {
@@ -1420,8 +1448,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 			syncLog.Debug().Str("asin", book.ASIN).Str("status", string(book.Status)).Msg("book already exists, preserving state")
 		} else {
 			book.Status = database.BookStatusNew
-			added++
-			perAdded[entry.accountID]++
+			book.AutoQueueDiscoveryPending = true
 			syncLog.Info().Str("asin", book.ASIN).Str("title", book.Title).Msg("new book discovered")
 		}
 
@@ -1434,6 +1461,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 			upsertMs := time.Since(upsertStart).Milliseconds()
 			dbWriteTimeMs += upsertMs
 			syncLog.Error().Err(err).Str("asin", book.ASIN).Int("upsert_ms", int(upsertMs)).Msg("failed to upsert book")
+			processingErr = errors.Join(processingErr, fmt.Errorf("upsert book %s: %w", book.ASIN, err))
 			scanned++
 			noteAccountScan(entry.accountID)
 			s.mu.Lock()
@@ -1456,7 +1484,14 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		upsertMs := time.Since(upsertStart).Milliseconds()
 		dbWriteTimeMs += upsertMs
 
-		s.stampBookAccounts(ctx, book.ASIN, entry.accountID, owners[book.ASIN])
+		keepASIN[book.ASIN] = struct{}{}
+		if isNew {
+			added++
+			perAdded[entry.accountID]++
+		}
+		if err := s.stampBookAccounts(ctx, book.ASIN, entry.accountID, owners[book.ASIN]); err != nil {
+			processingErr = errors.Join(processingErr, err)
+		}
 
 		scanned++
 		noteAccountScan(entry.accountID)
@@ -1492,7 +1527,9 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 
 	// Remove stale books that are no longer in Audible library or no longer downloadable.
 	removed := 0
-	if len(incompleteAccounts) > 0 {
+	if processingErr != nil {
+		syncLog.Warn().Err(processingErr).Msg("skipping stale book pruning because book processing was incomplete")
+	} else if len(incompleteAccounts) > 0 {
 		syncLog.Warn().Int("accounts", len(incompleteAccounts)).Msg("skipping stale book pruning because Audible returned fewer books than reported")
 	} else {
 		allBooks, _, err := s.db.ListBooks(ctx, database.BookFilter{Limit: 100000})
@@ -1543,7 +1580,7 @@ func (s *SyncService) doAudibleSync(ctx context.Context, syncRecord *database.Sy
 		Int("elapsed_ms", int(totalElapsed.Milliseconds())).
 		Int("elapsed_sec", int(totalElapsed.Seconds())).
 		Msg("audible library sync complete")
-	return added, nil
+	return added, processingErr
 }
 
 func (s *SyncService) finishProgressWithError(err error) {

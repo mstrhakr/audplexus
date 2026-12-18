@@ -51,7 +51,21 @@ Set in Settings:
 
 - cron schedule
 - mode (quick/full)
-- auto-queue eligible missing books after a scheduled sync finds new books
+- automatic queue mode: off, newly discovered books only, or all eligible
+  missing books (the previous backlog behavior)
+
+If the Audplexus library is empty and automatic queueing is enabled, manual
+Quick and Full Sync ask before they can queue the Audible library. Choosing to
+skip affects only that sync. Scheduled and setup-triggered syncs are
+noninteractive: they run without auto-queueing when the local library is empty,
+and do not alter the saved mode.
+
+Newly-discovered mode records first discoveries durably, including preorders.
+A future Audible release date delays the download attempt; once the date passes,
+Audplexus tries the download but does not treat the date as proof of
+availability. Pending discoveries remain for later syncs if a sync is partial
+or queue insertion fails. This mode does not queue older missing books merely
+because they are already in Audplexus.
 
 ![Settings sync schedule edit](./screenshots/settings-config-sync-schedule-edit.png)
 ![Settings sync mode select](./screenshots/settings-config-sync-mode-select.png)

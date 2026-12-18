@@ -60,10 +60,11 @@ type DownloadConfig struct {
 }
 
 type SyncConfig struct {
-	Schedule     string `yaml:"schedule"`
-	Enabled      bool   `yaml:"enabled"`
-	Mode         string `yaml:"mode"`           // "quick" or "full" — default "full" for scheduled syncs
-	AutoQueueNew bool   `yaml:"auto_queue_new"` // queue all newly-discovered books after sync
+	Schedule      string `yaml:"schedule"`
+	Enabled       bool   `yaml:"enabled"`
+	Mode          string `yaml:"mode"`            // "quick" or "full" — default "full" for scheduled syncs
+	AutoQueueMode string `yaml:"auto_queue_mode"` // "off", "discovered", or "missing"
+	AutoQueueNew  bool   `yaml:"auto_queue_new"`  // legacy: true maps to "missing"
 }
 
 type PlexConfig struct {
@@ -223,6 +224,9 @@ func (c *Config) LoadFromEnv() {
 	}
 	if v := os.Getenv("SYNC_MODE"); v != "" {
 		c.Sync.Mode = v
+	}
+	if v := os.Getenv("SYNC_AUTO_QUEUE_MODE"); v != "" {
+		c.Sync.AutoQueueMode = v
 	}
 	if v := os.Getenv("SYNC_AUTO_QUEUE_NEW"); v != "" {
 		switch v {

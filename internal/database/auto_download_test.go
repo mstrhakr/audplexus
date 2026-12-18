@@ -50,6 +50,55 @@ func TestExclusionPersistsAndOnlyBlocksAutomaticQueueing(t *testing.T) {
 	}
 }
 
+func TestSyncDiscoveryPendingSurvivesUpdatesAndClearsOnAcceptedQueue(t *testing.T) {
+	db := newTestSQLite(t)
+	ctx := context.Background()
+	book := &Book{
+		ASIN: "DISCOVERY_PENDING", Title: "Discovery", Status: BookStatusNew,
+		AutoQueueDiscoveryPending: true,
+	}
+	if err := db.UpsertBookFromSync(ctx, book, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	book.AutoQueueDiscoveryPending = false
+	observed := BookStatusNew
+	if err := db.UpsertBookFromSync(ctx, book, &observed); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetBook(ctx, book.ID)
+	if err != nil || got == nil || !got.AutoQueueDiscoveryPending {
+		t.Fatalf("discovery marker after sync update = %+v, %v", got, err)
+	}
+
+	item := &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}
+	queued, err := db.EnqueueAutomaticDownload(ctx, item)
+	if err != nil || !queued {
+		t.Fatalf("automatic enqueue = %v, %v", queued, err)
+	}
+	got, err = db.GetBook(ctx, book.ID)
+	if err != nil || got == nil || got.AutoQueueDiscoveryPending || got.Status != BookStatusQueued {
+		t.Fatalf("book after accepted queue = %+v, %v", got, err)
+	}
+
+	if _, err := db.db.ExecContext(ctx, `UPDATE books SET status = ?, auto_queue_discovery_pending = TRUE WHERE id = ?`, BookStatusNew, book.ID); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}
+	queued, err = db.EnqueueAutomaticDownload(ctx, duplicate)
+	if err != nil || queued {
+		t.Fatalf("duplicate automatic enqueue = %v, %v; want no new job", queued, err)
+	}
+	got, err = db.GetBook(ctx, book.ID)
+	if err != nil || got == nil || got.AutoQueueDiscoveryPending {
+		t.Fatalf("discovery marker after duplicate accepted job = %+v, %v", got, err)
+	}
+	items, err := db.ListDownloads(ctx, nil)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("download jobs = %d, %v; want one", len(items), err)
+	}
+}
+
 func TestExclusionHoldKeepsWaitingJobsFromBeingClaimed(t *testing.T) {
 	db := newTestSQLite(t)
 	ctx := context.Background()
@@ -146,7 +195,7 @@ func TestExclusionMigrationPreservesExistingBooksAndQueue(t *testing.T) {
 	if err := db.EnqueueDownload(ctx, &DownloadQueue{BookID: book.ID, ASIN: book.ASIN}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"015_deferred_automatic_hold.down.sql", "014_book_auto_download_exclusion.down.sql"} {
+	for _, name := range []string{"016_auto_queue_discovery.down.sql", "015_deferred_automatic_hold.down.sql", "014_book_auto_download_exclusion.down.sql"} {
 		down, err := migrations.ReadFile("migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

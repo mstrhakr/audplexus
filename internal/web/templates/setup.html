@@ -179,16 +179,15 @@
                         </dd>
                     </dl>
                 </div>
-                <label class="form-row inline" for="auto_queue_new" style="margin-top:1rem;display:flex;align-items:center;gap:.75rem;justify-content:space-between">
-                    <span class="row-label">
-                        Automatically queue missing books
-                        <div class="hint" style="margin:0">When a sync finds a new book, queue all eligible missing books. You can change this later in Settings.</div>
-                    </span>
-                    <span class="toggle">
-                        <input type="checkbox" id="auto_queue_new" name="auto_queue_new" value="true" form="setup-finish-form" checked>
-                        <span class="toggle-slider"></span>
-                    </span>
-                </label>
+                <div class="form-row" style="margin-top:1rem">
+                    <label for="auto_queue_mode">Automatic queue mode</label>
+                    <select class="select" id="auto_queue_mode" name="auto_queue_mode" form="setup-finish-form">
+                        <option value="off">Off</option>
+                        <option value="discovered">Newly discovered books only</option>
+                        <option value="missing" selected>All eligible missing books</option>
+                    </select>
+                    <div class="hint">Newly discovered means first added by an Audible sync. All eligible missing books includes the existing backlog. Exclusions are respected; you can change this later in Settings.</div>
+                </div>
 
                 {{if .Authenticated}}
                 <div class="alert ok" style="margin-top:1rem"><span class="ico">✓</span><div><b>First sync will start automatically.</b> Expect 1–3 minutes for a typical library.</div></div>
