@@ -142,6 +142,7 @@ When a release is tagged, CI publishes Docker tags such as:
 - floating major: `v0`, `0`
 - latest: `latest`
 - branch: `master`, `main`
+- dev: `dev` (manually dispatched build from a non-main/master branch)
 - commit-specific: `master-sha-<shortsha>`
 
 Example:
@@ -158,6 +159,9 @@ docker pull ghcr.io/mstrhakr/audplexus:v0.1
 
 # Exact version
 docker pull ghcr.io/mstrhakr/audplexus:v0.1.4
+
+# Latest manually dispatched dev build
+docker pull ghcr.io/mstrhakr/audplexus:dev
 ```
 
 ## Release flow
