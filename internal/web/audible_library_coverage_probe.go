@@ -37,6 +37,7 @@ type audibleLibraryCoverageResult struct {
 	ItemsWithoutID          int                           `json:"items_without_id"`
 	ReportedTotal           int                           `json:"reported_total"`
 	TotalChangedDuringFetch bool                          `json:"total_changed_during_fetch"`
+	ReportedTotalUndercount bool                          `json:"reported_total_undercount"`
 	FullFetchComplete       bool                          `json:"full_fetch_complete"`
 	CompletionReason        string                        `json:"completion_reason,omitempty"`
 	TargetFound             bool                          `json:"target_found"`
@@ -151,6 +152,9 @@ func probeAudibleLibraryCoveragePages(ctx context.Context, fetchPage audibleLibr
 			}
 			result.APIRequests++
 		}
+		if response == nil {
+			return result, fmt.Errorf("request library page %d returned no response", page)
+		}
 		result.FullPagesFetched++
 		result.FullItemsReturned += len(response.Items)
 		if response.TotalResults > 0 {
@@ -212,10 +216,8 @@ func probeAudibleLibraryCoveragePages(ctx context.Context, fetchPage audibleLibr
 		}
 		result.UniqueIDs = len(seen)
 
-		if result.ReportedTotal > 0 && result.UniqueIDs >= result.ReportedTotal {
-			result.FullFetchComplete = true
-			result.CompletionReason = "reported_total_reached"
-			return result, nil
+		if result.ReportedTotal > 0 && result.UniqueIDs > result.ReportedTotal {
+			result.ReportedTotalUndercount = true
 		}
 
 		if newIDs == 0 {

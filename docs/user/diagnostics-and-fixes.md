@@ -40,9 +40,9 @@ Use after changing path mapping, library IDs, or moving files.
 
 ## Audible Library Coverage Probe
 
-On the Diagnostics page, run **Audible library coverage probe** to compare a 100-item first-page request with a complete retrieval at 50 items per page. The summary reports page counts, the API-reported total, purchase-date ordering, and whether *We Are Legion (We Are Bob)* appeared on the first page or only in the full retrieval.
+On the Diagnostics page, run **Audible library coverage probe** to compare a 100-item first-page request with a traversal at 50 items per page. The probe continues past a positive reported total until an empty page or a safety limit. The summary reports page counts, whether a positive total was exceeded, purchase-date ordering, and whether *We Are Legion (We Are Bob)* appeared on the first page or only in the traversal. A reported total of zero may mean the field was absent; the SDK cannot distinguish these cases.
 
-The probe makes read-only Audible library requests through the app's connected account and does not change library records or start downloads. It does not list titles or ASINs. Reaching Audible's reported total is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
+The probe makes read-only Audible library requests through the app's connected account and does not change library records or start downloads. It does not list titles or ASINs. Reaching an empty page is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
 
 ## If A Destination Keeps Failing
 
