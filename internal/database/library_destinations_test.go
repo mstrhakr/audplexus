@@ -292,6 +292,13 @@ func TestCascadeDeleteFromBookRemovesDestinationRows(t *testing.T) {
 	if err := db.UpsertBook(ctx, book); err != nil {
 		t.Fatal(err)
 	}
+	account := &AudibleAccount{ID: "test-account", Enabled: true}
+	if err := db.CreateAudibleAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceBookAccounts(ctx, book.ASIN, []string{account.ID}); err != nil {
+		t.Fatal(err)
+	}
 	dest := &LibraryDestination{ID: uuid.NewString(), DisplayName: "Plex", Type: LibraryDestinationTypePlex, Enabled: true, URL: "http://p", PlexToken: "t", PlexSectionID: "1"}
 	if err := db.CreateLibraryDestination(ctx, dest); err != nil {
 		t.Fatal(err)
@@ -306,6 +313,13 @@ func TestCascadeDeleteFromBookRemovesDestinationRows(t *testing.T) {
 	got, _ := db.GetBookDestination(ctx, book.ID, dest.ID)
 	if got != nil {
 		t.Errorf("FK cascade delete did not fire — book_library_destinations row survives: %+v", got)
+	}
+	asins, err := db.ListASINsForAccount(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("ListASINsForAccount: %v", err)
+	}
+	if len(asins) != 0 {
+		t.Errorf("book_audible_accounts rows survived book deletion: %v", asins)
 	}
 }
 

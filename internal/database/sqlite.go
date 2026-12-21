@@ -223,8 +223,19 @@ func (s *SQLiteDB) UpdateBookStatus(ctx context.Context, id int64, status BookSt
 }
 
 func (s *SQLiteDB) DeleteBook(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM books WHERE id = ?`, id)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM book_audible_accounts WHERE asin = (SELECT asin FROM books WHERE id = ?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM books WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- Download Queue ---

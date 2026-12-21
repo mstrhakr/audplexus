@@ -217,8 +217,19 @@ func (p *PostgresDB) UpdateBookStatus(ctx context.Context, id int64, status Book
 }
 
 func (p *PostgresDB) DeleteBook(ctx context.Context, id int64) error {
-	_, err := p.db.ExecContext(ctx, `DELETE FROM books WHERE id = $1`, id)
-	return err
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM book_audible_accounts WHERE asin = (SELECT asin FROM books WHERE id = $1)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM books WHERE id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- Download Queue ---
