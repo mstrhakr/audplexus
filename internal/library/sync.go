@@ -200,9 +200,8 @@ type SyncService struct {
 	// subPhaseFnFor returns a SubPhaseFn that writes into the named phase's SubPhases slice.
 	// Created lazily — accessing via method keeps the closure clean.
 
-	mu                   sync.RWMutex
-	progress             SyncProgress
-	coverageProbeRunning bool
+	mu       sync.RWMutex
+	progress SyncProgress
 
 	// Track last sync for retry
 	lastMode SyncMode
@@ -427,24 +426,6 @@ func (s *SyncService) GetProgress() SyncProgress {
 	return s.progress
 }
 
-// BeginLibraryCoverageProbe excludes sync runs while a live library probe uses
-// the same account clients. EndLibraryCoverageProbe must be called afterward.
-func (s *SyncService) BeginLibraryCoverageProbe() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.progress.Running || s.coverageProbeRunning {
-		return false
-	}
-	s.coverageProbeRunning = true
-	return true
-}
-
-func (s *SyncService) EndLibraryCoverageProbe() {
-	s.mu.Lock()
-	s.coverageProbeRunning = false
-	s.mu.Unlock()
-}
-
 // LastMode returns the mode of the last sync attempt (for retry).
 func (s *SyncService) LastMode() SyncMode {
 	s.mu.RLock()
@@ -616,7 +597,7 @@ func (s *SyncService) RunPhase(ctx context.Context, phase SyncPhase) error {
 
 func (s *SyncService) runSync(ctx context.Context, mode SyncMode) (int, error) {
 	s.mu.Lock()
-	if s.progress.Running || s.coverageProbeRunning {
+	if s.progress.Running {
 		s.mu.Unlock()
 		return 0, ErrSyncInProgress
 	}
