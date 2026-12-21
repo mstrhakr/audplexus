@@ -41,6 +41,9 @@ If an Audible account fetch fails, the Audible sync fails without changing
 the existing book inventory or account ownership. If Audible reports more
 titles than it returns, Audplexus updates the returned titles but preserves
 missing books and ownership until a complete sync.
+Sync continues requesting pages until Audible returns an empty page, even if it
+has already reached Audible's reported total. An empty page does not guarantee
+that Audible exposed every owned title.
 
 ![Dashboard sync phase panel](./screenshots/sync-monitor-phase-panel-result.png)
 ![Dashboard sync destination subphase](./screenshots/sync-monitor-destination-progress-result.png)

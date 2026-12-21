@@ -1122,21 +1122,55 @@ func libraryBookID(item audible.Book) string {
 }
 
 func fetchEntireLibraryWithTotal(ctx context.Context, client *audible.Client, responseGroups []string) ([]audible.Book, int, error) {
-	books, total, err := client.GetAllLibraryWithTotal(ctx, audible.WithResponseGroups(responseGroups...))
-	all := make([]audible.Book, 0, len(books))
-	for _, item := range books {
-		if libraryBookID(item) != "" {
+	const maxPages = 2000
+	var all []audible.Book
+	seen := make(map[string]struct{})
+	total := -1
+	pagesWithoutNew := 0
+	for page := 1; page <= maxPages; page++ {
+		response, err := client.GetLibrary(ctx, audible.WithResponseGroups(responseGroups...), audible.WithPage(page), audible.WithPageSize(50))
+		if err != nil {
+			return all, total, fmt.Errorf("fetch library page %d: %w", page, err)
+		}
+		if response == nil {
+			return all, total, fmt.Errorf("library page %d returned no response", page)
+		}
+		if response.TotalResults > 0 {
+			if total > 0 && total != response.TotalResults {
+				return all, total, fmt.Errorf("library reported total changed from %d to %d during pagination", total, response.TotalResults)
+			}
+			total = response.TotalResults
+		}
+		if len(response.Items) == 0 {
+			if total > len(all) {
+				syncLog.Warn().Int("collected", len(all)).Int("total_results", total).
+					Msg("audible library fetch ended below reported total_results")
+			}
+			return all, total, nil
+		}
+		newOnPage := 0
+		for _, item := range response.Items {
+			id := libraryBookID(item)
+			if id == "" {
+				return all, total, fmt.Errorf("library page %d contains an item without an identifier", page)
+			}
+			if _, found := seen[id]; found {
+				continue
+			}
+			seen[id] = struct{}{}
 			all = append(all, item)
+			newOnPage++
+		}
+		if newOnPage == 0 {
+			pagesWithoutNew++
+			if pagesWithoutNew >= 2 {
+				return all, total, fmt.Errorf("library pagination returned no new items for %d consecutive pages", pagesWithoutNew)
+			}
+		} else {
+			pagesWithoutNew = 0
 		}
 	}
-	if total > 0 && len(all) < total {
-		syncLog.Warn().Int("collected", len(all)).Int("total_results", total).
-			Msg("audible library fetch ended below reported total_results")
-	}
-	if total == 0 {
-		total = -1
-	}
-	return all, total, err
+	return all, total, fmt.Errorf("library pagination exceeded %d pages", maxPages)
 }
 
 func suspiciousZeroLibrary(currentTotal int, previous *database.SyncHistory) error {

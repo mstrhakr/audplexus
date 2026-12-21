@@ -229,6 +229,10 @@ func TestLibraryIdentifier_UsesBestIDForLegacyISBN10(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"items":[{"asin":"3838795407","title":"Legacy Title"}],"total_results":1}`))
 	}))
 	defer server.Close()

@@ -51,6 +51,10 @@ func TestSyncRefreshesOneThousandTitlesWithoutRequestingLicenses(t *testing.T) {
 			_, _ = w.Write([]byte(`{"content_license":{"status_code":"Denied"}}`))
 			return
 		}
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1000}`))
+			return
+		}
 		_, _ = w.Write(body)
 	}))
 	defer upstream.Close()
@@ -132,6 +136,10 @@ func TestSyncPartialBookWriteRetainsDiscoveriesAndSkipsPruning(t *testing.T) {
 	body := `{"items":[{"asin":"DISCOVERY_OK","title":"New title","content_type":"audiobook"},{"asin":"WRITE_FAIL","title":"Failed title","content_type":"audiobook"}],"total_results":2}`
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":2}`))
+			return
+		}
 		_, _ = w.Write([]byte(body))
 	}))
 	defer upstream.Close()
@@ -173,6 +181,10 @@ func TestSyncRestoresPreviouslyNonDownloadableLecture(t *testing.T) {
 	body := `{"items":[{"asin":"B000000073","title":"Great Courses lecture","content_type":"Lecture"}],"total_results":1}`
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+			return
+		}
 		_, _ = w.Write([]byte(body))
 	}))
 	defer upstream.Close()
@@ -228,6 +240,10 @@ func TestSyncFailedAccountPreservesExistingBooksAndOwners(t *testing.T) {
 	manager := NewAccountManager(ctx, service.db, nil)
 	service.SetAccountManager(manager)
 	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"items":[{"asin":"B000000001","title":"Changed","content_type":"audiobook"}],"total_results":1}`))
 	}))
 	defer okServer.Close()
@@ -269,6 +285,105 @@ func TestSyncFailedAccountPreservesExistingBooksAndOwners(t *testing.T) {
 	got, err = service.db.GetBookByASIN(ctx, missing.ASIN)
 	if err != nil || got == nil {
 		t.Fatalf("incomplete account lost book: %+v, error %v", got, err)
+	}
+}
+
+func TestSyncFetchesBeyondUndercountedTotal(t *testing.T) {
+	ctx := context.Background()
+	service := newTestSyncService(t)
+	missing := &database.Book{ASIN: "B000000002", Title: "Existing", Status: database.BookStatusNew}
+	if err := service.db.UpsertBook(ctx, missing); err != nil {
+		t.Fatal(err)
+	}
+	var pages []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		pages = append(pages, page)
+		switch page {
+		case "1":
+			_, _ = w.Write([]byte(`{"items":[{"asin":"B000000001","title":"First","content_type":"audiobook"}],"total_results":1}`))
+		case "2":
+			_, _ = w.Write([]byte(`{"items":[{"asin":"B000000002","title":"Later","content_type":"audiobook"}],"total_results":1}`))
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+		}
+	}))
+	defer upstream.Close()
+	client := audible.NewClient(audible.MarketplaceUS)
+	client.SetAPIEndpoint(upstream.URL)
+	client.SetCredentials(syncLicenseTestCredentials(t))
+	service.client = client
+
+	if _, err := service.doAudibleSync(ctx, &database.SyncHistory{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.db.GetBookByASIN(ctx, missing.ASIN)
+	if err != nil || got == nil || got.Title != "Later" {
+		t.Fatalf("later book = %+v, error %v; want refreshed existing book", got, err)
+	}
+	if strings.Join(pages, ",") != "1,2,3" {
+		t.Fatalf("requested pages = %v, want 1, 2, 3", pages)
+	}
+}
+
+func TestSyncIncompletePaginationPreservesBooksAndOwners(t *testing.T) {
+	for _, secondPage := range []struct {
+		name string
+		body string
+	}{
+		{"request failure", ""},
+		{"missing identifier", `{"items":[{"title":"Unidentified"}],"total_results":1}`},
+		{"changing total", `{"items":[],"total_results":2}`},
+		{"repeated pages", `{"items":[{"asin":"B000000001","title":"First"}],"total_results":1}`},
+	} {
+		t.Run(secondPage.name, func(t *testing.T) {
+			ctx := context.Background()
+			service := newTestSyncService(t)
+			credentials, err := json.Marshal(syncLicenseTestCredentials(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"account-a", "account-b"} {
+				if err := service.db.CreateAudibleAccount(ctx, &database.AudibleAccount{ID: id, DisplayName: id, Marketplace: "us", Credentials: credentials, Enabled: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			book := &database.Book{ASIN: "B000000001", Title: "Existing", Status: database.BookStatusNew}
+			if err := service.db.UpsertBook(ctx, book); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.db.ReplaceBookAccounts(ctx, book.ASIN, []string{"account-a", "account-b"}); err != nil {
+				t.Fatal(err)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "1" {
+					_, _ = w.Write([]byte(`{"items":[{"asin":"B000000001","title":"Changed","content_type":"audiobook"}],"total_results":1}`))
+					return
+				}
+				if secondPage.body == "" {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = w.Write([]byte(secondPage.body))
+			}))
+			defer upstream.Close()
+			manager := NewAccountManager(ctx, service.db, nil)
+			for _, id := range []string{"account-a", "account-b"} {
+				manager.ClientForAccount(id).SetAPIEndpoint(upstream.URL)
+			}
+			service.SetAccountManager(manager)
+			if _, err := service.doAudibleSync(ctx, &database.SyncHistory{}); err == nil {
+				t.Fatal("expected incomplete pagination error")
+			}
+			got, err := service.db.GetBookByASIN(ctx, book.ASIN)
+			if err != nil || got == nil || got.Title != book.Title {
+				t.Fatalf("existing book changed: %+v, error %v", got, err)
+			}
+			owners, err := service.db.GetBookAccountsForASINs(ctx, []string{book.ASIN})
+			if err != nil || len(owners[book.ASIN]) != 2 {
+				t.Fatalf("existing owners changed: %v, error %v", owners, err)
+			}
+		})
 	}
 }
 

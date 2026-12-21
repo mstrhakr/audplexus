@@ -67,8 +67,12 @@ func TestRateLimitedSyncPreservesLibraryAndPausesOnlyItsAccount(t *testing.T) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 	}))
 	defer limited.Close()
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		otherRequests.Add(1)
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"items":[{"asin":"SYNC_KEEP","title":"Changed","content_type":"audiobook"}],"total_results":1}`))
 	}))
 	defer other.Close()
