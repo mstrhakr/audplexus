@@ -157,11 +157,11 @@
                         <h3 style="font-size:.95rem;font-weight:600;margin:0">Audible library coverage probe</h3>
                         <span class="right" style="margin-left:auto">
                             <span id="diag-coverage-copy" hidden><button type="button" class="btn btn-ghost btn-small" onclick="diagCopyLibraryCoverage(this)">Copy result</button></span>
-                            <button type="button" class="btn btn-ghost btn-small" id="diag-coverage-btn" onclick="diagRunLibraryCoverageProbe()">Run probe</button>
+                            <button type="button" class="btn btn-ghost btn-small" id="diag-coverage-btn" onclick="diagRunLibraryCoverageProbe()">Sync and probe</button>
                         </span>
                     </div>
-                    <p class="muted" style="font-size:.78rem;margin:0 0 .5rem">Checks a 100-item first-page request, then traverses pages at 50 items per page until an empty page or a safety limit. Reports counts, purchase-date ordering, and whether “We Are Legion (We Are Bob)” appears on page one or later. A reported total of zero may mean the total is absent. It does not show book titles or ASINs, change your library, or test preorders or delayed additions. An empty page is not proof of complete ownership coverage.</p>
-                    <pre id="diag-coverage-result" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.74rem;max-height:300px;overflow:auto;margin:0"><span class="muted">Run the probe when no sync is active. Audible requests are rate-limited by the app.</span></pre>
+                    <p class="muted" style="font-size:.78rem;margin:0 0 .5rem">Runs Quick Sync using your configured auto-queue mode, then checks a 100-item first-page request and traverses 50-item pages. Auto-queue can start downloads, potentially for the entire library. Reports sync status, book and ownership counts, and coverage without titles or ASINs. A reported total of zero may mean the total is absent. Preorders and delayed additions are not tested; an empty page does not prove complete ownership coverage.</p>
+                    <pre id="diag-coverage-result" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.74rem;max-height:300px;overflow:auto;margin:0"><span class="muted">Run when no sync is active. Audible requests are rate-limited by the app.</span></pre>
                 </div>
 
                 <div class="card">
@@ -329,14 +329,15 @@ function diagProbeASIN(evt) {
 }
 
 function diagRunLibraryCoverageProbe() {
+    if (!window.confirm('Run Quick Sync and the coverage probe? Your configured auto-queue mode will be used and may start downloads, potentially for your entire library.')) return;
     var btn = document.getElementById('diag-coverage-btn');
     var copyBtn = document.getElementById('diag-coverage-copy');
     var out = document.getElementById('diag-coverage-result');
     btn.disabled = true;
-    btn.textContent = 'Probing…';
+    btn.textContent = 'Syncing and probing…';
     copyBtn.hidden = true;
-    out.textContent = 'Querying Audible page size and full pagination; this may take a while.';
-    apiFetch('/api/diagnostics/library-coverage', { method: 'POST' }).then(function(r) {
+    out.textContent = 'Running Quick Sync and checking Audible coverage; this may take a while.';
+    apiFetch('/api/diagnostics/library-coverage-sync', { method: 'POST' }).then(function(r) {
         return r.json().then(function(data) {
             if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
             return data;
@@ -344,10 +345,10 @@ function diagRunLibraryCoverageProbe() {
     }).then(function(data) {
         out.textContent = JSON.stringify(data, null, 2);
     }).catch(function(e) {
-        out.textContent = 'Probe failed: ' + e.message;
+        out.textContent = 'Diagnostic failed or was interrupted: ' + e.message + '. Check sync status before retrying.';
     }).finally(function() {
         btn.disabled = false;
-        btn.textContent = 'Run probe';
+        btn.textContent = 'Sync and probe';
         copyBtn.hidden = false;
     });
 }

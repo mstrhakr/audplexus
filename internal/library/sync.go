@@ -457,6 +457,11 @@ func (s *SyncService) QuickSync(ctx context.Context) (int, error) {
 	return s.runSync(ctx, SyncModeQuick)
 }
 
+// QuickSyncForLibraryCoverageProbe runs while the caller holds the probe lock.
+func (s *SyncService) QuickSyncForLibraryCoverageProbe(ctx context.Context) (int, error) {
+	return s.runSyncWithProbeLock(ctx, SyncModeQuick, true)
+}
+
 // FullSync runs a comprehensive sync: Audible + filesystem scan + Plex query + Plex scan.
 func (s *SyncService) FullSync(ctx context.Context) (int, error) {
 	return s.runSync(ctx, SyncModeFull)
@@ -615,8 +620,12 @@ func (s *SyncService) RunPhase(ctx context.Context, phase SyncPhase) error {
 }
 
 func (s *SyncService) runSync(ctx context.Context, mode SyncMode) (int, error) {
+	return s.runSyncWithProbeLock(ctx, mode, false)
+}
+
+func (s *SyncService) runSyncWithProbeLock(ctx context.Context, mode SyncMode, probeLocked bool) (int, error) {
 	s.mu.Lock()
-	if s.progress.Running || s.coverageProbeRunning {
+	if s.progress.Running || s.coverageProbeRunning != probeLocked {
 		s.mu.Unlock()
 		return 0, ErrSyncInProgress
 	}

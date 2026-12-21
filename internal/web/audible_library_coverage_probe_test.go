@@ -137,6 +137,173 @@ func coverageProbeBook(index int, purchaseDate time.Time) audible.Book {
 	}
 }
 
+type failedCoverageSnapshotDB struct {
+	database.Database
+}
+
+func (db failedCoverageSnapshotDB) ListBooks(context.Context, database.BookFilter) ([]database.Book, int, error) {
+	return nil, 0, fmt.Errorf("snapshot unavailable")
+}
+
+type failedCoverageSyncDB struct {
+	database.Database
+}
+
+func (db failedCoverageSyncDB) CreateSync(context.Context, *database.SyncHistory) error {
+	return fmt.Errorf("sync history unavailable")
+}
+
+func TestHandleAudibleLibraryCoverageSyncReportsOwnershipChanges(t *testing.T) {
+	ctx := context.Background()
+	db := newWebTestDB(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := json.Marshal(&audible.Credentials{
+		ADPToken: "synthetic-token", AccessToken: "synthetic-access", ExpiresAt: time.Now().Add(time.Hour),
+		DevicePrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := &database.AudibleAccount{ID: "private-account", DisplayName: "Private account name", Marketplace: "us", Credentials: credentials, Enabled: true}
+	if err := db.CreateAudibleAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, library.SettingKeyAutoQueueMode, string(library.AutoQueueMissing)); err != nil {
+		t.Fatal(err)
+	}
+	old := &database.Book{ASIN: "B000000002", Title: "Old private title", Status: database.BookStatusUnavailable}
+	if err := db.UpsertBook(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceBookAccounts(ctx, old.ASIN, []string{account.ID}); err != nil {
+		t.Fatal(err)
+	}
+	accounts := library.NewAccountManager(ctx, db, nil)
+	incomplete := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		total := 1
+		if incomplete {
+			total = 5
+		}
+		if r.URL.Query().Get("page") == "1" {
+			_, _ = fmt.Fprintf(w, `{"items":[{"asin":"B000000001","title":"Private title","content_type":"audiobook","purchase_date":"2025-01-01"}],"total_results":%d}`, total)
+		} else {
+			_, _ = fmt.Fprintf(w, `{"items":[],"total_results":%d}`, total)
+		}
+	}))
+	defer upstream.Close()
+	accounts.ClientForAccount(account.ID).SetAPIEndpoint(upstream.URL)
+	syncService := library.NewSyncService(db, nil, t.TempDir())
+	syncService.SetAccountManager(accounts)
+	downloads := library.NewDownloadManager(db, nil, nil, nil, nil, "", t.TempDir(), "", false, 1, 1, 1, nil, nil)
+	server := &Server{db: db, accounts: accounts, sync: syncService, downloads: downloads}
+	if !syncService.BeginLibraryCoverageProbe() {
+		t.Fatal("could not acquire probe lock")
+	}
+	conflict := httptest.NewRecorder()
+	conflictContext, _ := gin.CreateTestContext(conflict)
+	conflictContext.Request = httptest.NewRequest(http.MethodPost, "/api/diagnostics/library-coverage-sync", nil)
+	server.handleAudibleLibraryCoverageSync(conflictContext)
+	syncService.EndLibraryCoverageProbe()
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("concurrent diagnostic status = %d", conflict.Code)
+	}
+	failedServer := *server
+	failedServer.db = failedCoverageSnapshotDB{Database: db}
+	failed := httptest.NewRecorder()
+	failedContext, _ := gin.CreateTestContext(failed)
+	failedContext.Request = httptest.NewRequest(http.MethodPost, "/api/diagnostics/library-coverage-sync", nil)
+	failedServer.handleAudibleLibraryCoverageSync(failedContext)
+	if failed.Code != http.StatusInternalServerError || !syncService.GetProgress().StartedAt.IsZero() {
+		t.Fatalf("failed snapshot should not start sync: %d %s", failed.Code, failed.Body.String())
+	}
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/diagnostics/library-coverage-sync", nil)
+	server.handleAudibleLibraryCoverageSync(c)
+	if response.Code != http.StatusOK {
+		t.Fatalf("diagnostic status = %d: %s", response.Code, response.Body.String())
+	}
+	for _, privateValue := range []string{"private-account", "Private account name", "B000000001", "B000000002", "Private title"} {
+		if strings.Contains(response.Body.String(), privateValue) {
+			t.Fatalf("diagnostic exposed %q: %s", privateValue, response.Body.String())
+		}
+	}
+	var report struct {
+		Sync struct {
+			Status        string `json:"status"`
+			AutoQueueMode string `json:"auto_queue_mode"`
+			QueueStatus   string `json:"queue_status"`
+			Queued        int    `json:"queued"`
+		} `json:"sync"`
+		Before           coverageSnapshot             `json:"before"`
+		After            coverageSnapshot             `json:"after"`
+		OwnershipChanges []coverageOwnershipChange    `json:"ownership_changes"`
+		Coverage         audibleLibraryCoverageReport `json:"coverage"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Sync.Status != "complete" || report.Sync.AutoQueueMode != "missing" || report.Sync.QueueStatus != "complete" || report.Sync.Queued != 1 {
+		t.Fatalf("sync result = %+v; response %s", report.Sync, response.Body.String())
+	}
+	if report.Before.BooksTotal != 1 || report.After.BooksTotal != 1 || len(report.Before.Accounts) != 1 || report.Before.Accounts[0] != 1 || len(report.After.Accounts) != 1 || report.After.Accounts[0] != 1 {
+		t.Fatalf("ownership snapshots = %+v -> %+v", report.Before, report.After)
+	}
+	if len(report.After.OrphanedOwners) != 1 || report.After.OrphanedOwners[0] != 1 {
+		t.Fatalf("orphaned ownership = %+v", report.After.OrphanedOwners)
+	}
+	if len(report.OwnershipChanges) != 1 {
+		t.Fatalf("ownership changes = %+v", report.OwnershipChanges)
+	}
+	change := report.OwnershipChanges[0]
+	if change.Added != 1 || change.Removed != 1 || change.APINotOwned == nil || *change.APINotOwned != 0 || change.OwnedNotAPI == nil || *change.OwnedNotAPI != 0 {
+		t.Fatalf("ownership change = %+v", change)
+	}
+	if len(report.Coverage.Accounts) != 1 || !report.Coverage.Accounts[0].FullFetchComplete {
+		t.Fatalf("coverage = %+v", report.Coverage)
+	}
+
+	incomplete = true
+	response = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/diagnostics/library-coverage-sync", nil)
+	server.handleAudibleLibraryCoverageSync(c)
+	if response.Code != http.StatusOK {
+		t.Fatalf("incomplete diagnostic status = %d: %s", response.Code, response.Body.String())
+	}
+	report.OwnershipChanges = nil
+	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Coverage.Accounts[0].FullFetchComplete || len(report.OwnershipChanges) != 1 ||
+		report.OwnershipChanges[0].APINotOwned != nil || report.OwnershipChanges[0].OwnedNotAPI != nil {
+		t.Fatalf("incomplete coverage must not report API ownership gaps: %s", response.Body.String())
+	}
+
+	failedSync := library.NewSyncService(failedCoverageSyncDB{Database: db}, nil, t.TempDir())
+	failedSync.SetAccountManager(accounts)
+	failedServer = *server
+	failedServer.sync = failedSync
+	response = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/diagnostics/library-coverage-sync", nil)
+	failedServer.handleAudibleLibraryCoverageSync(c)
+	if response.Code != http.StatusOK {
+		t.Fatalf("failed sync diagnostic status = %d: %s", response.Code, response.Body.String())
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Sync.Status != "failed" || report.Sync.QueueStatus != "skipped_sync_error" {
+		t.Fatalf("failed sync should skip queue: %s", response.Body.String())
+	}
+}
+
 func TestHandleAudibleLibraryCoverageProbeReturnsRedactedSummary(t *testing.T) {
 	ctx := context.Background()
 	db := newWebTestDB(t)

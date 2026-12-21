@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mstrhakr/audplexus/internal/library"
 	audible "github.com/mstrhakr/go-audible"
 )
 
@@ -48,6 +49,7 @@ type audibleLibraryCoverageResult struct {
 	PurchaseDateOutOfOrder  int                           `json:"purchase_date_out_of_order"`
 	PurchaseDateMissing     int                           `json:"purchase_date_missing"`
 	PurchaseDateUnparseable int                           `json:"purchase_date_unparseable"`
+	ids                     map[string]struct{}
 }
 
 type audibleLibraryCoverageReport struct {
@@ -81,12 +83,16 @@ func (s *Server) handleAudibleLibraryCoverageProbe(c *gin.Context) {
 		defer s.sync.EndLibraryCoverageProbe()
 	}
 
-	report := audibleLibraryCoverageReport{Accounts: []audibleLibraryCoverageResult{}}
 	if s.accounts == nil {
-		c.JSON(http.StatusOK, report)
+		c.JSON(http.StatusOK, audibleLibraryCoverageReport{Accounts: []audibleLibraryCoverageResult{}})
 		return
 	}
-	for i, account := range s.accounts.EnabledAccounts() {
+	c.JSON(http.StatusOK, runAudibleLibraryCoverage(c.Request.Context(), s.accounts.EnabledAccounts()))
+}
+
+func runAudibleLibraryCoverage(ctx context.Context, accounts []library.EnabledAccount) audibleLibraryCoverageReport {
+	report := audibleLibraryCoverageReport{Accounts: []audibleLibraryCoverageResult{}}
+	for i, account := range accounts {
 		result := audibleLibraryCoverageResult{AccountNumber: i + 1}
 		if account.Client == nil || !account.Client.IsAuthenticated() {
 			result.Error = "not authenticated"
@@ -94,8 +100,8 @@ func (s *Server) handleAudibleLibraryCoverageProbe(c *gin.Context) {
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Second)
-		probe, err := probeAudibleLibraryCoverage(ctx, account.Client)
+		probeCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+		probe, err := probeAudibleLibraryCoverage(probeCtx, account.Client)
 		cancel()
 		if err != nil {
 			webLog.Warn().Err(err).Int("account_number", i+1).Msg("audible coverage probe failed")
@@ -106,7 +112,7 @@ func (s *Server) handleAudibleLibraryCoverageProbe(c *gin.Context) {
 		}
 		report.Accounts = append(report.Accounts, result)
 	}
-	c.JSON(http.StatusOK, report)
+	return report
 }
 
 func probeAudibleLibraryCoveragePages(ctx context.Context, fetchPage audibleLibraryPageFetcher) (audibleLibraryCoverageResult, error) {
@@ -141,6 +147,7 @@ func probeAudibleLibraryCoveragePages(ctx context.Context, fetchPage audibleLibr
 	}
 
 	seen := make(map[string]struct{})
+	result.ids = seen
 	var previousPurchaseDate string
 	noNewItemPages := 0
 	for page := 1; page <= audibleCoverageMaxPages; page++ {

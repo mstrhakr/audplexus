@@ -752,6 +752,7 @@ func (s *Server) setupRoutes() {
 		// Account inventory reconciliation — live library vs stamped ownership.
 		api.GET("/diagnostics/account-inventory", s.handleDiagnosticsAccountInventory)
 		api.POST("/diagnostics/library-coverage", s.handleAudibleLibraryCoverageProbe)
+		api.POST("/diagnostics/library-coverage-sync", s.handleAudibleLibraryCoverageSync)
 		// DS-style ops tab — read-only system state. JSON so the
 		// browser can pretty-render in the diagnostics page.
 		api.GET("/diagnostics/env", s.handleDiagnosticsEnv)
