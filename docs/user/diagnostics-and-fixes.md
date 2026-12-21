@@ -40,11 +40,9 @@ Use after changing path mapping, library IDs, or moving files.
 
 ## Audible Library Coverage Probe
 
-On the Diagnostics page, use **Sync and probe** under **Audible library coverage probe**. This runs Quick Sync with the configured auto-queue mode, which can start downloads, then compares a 100-item first-page request with a traversal at 50 items per page. It reports sync status, book and ownership counts before and after, ownership changes, and coverage results. The probe continues past a positive reported total until an empty page or a safety limit. A reported total of zero may mean the field was absent; the SDK cannot distinguish these cases.
+On the Diagnostics page, run **Audible library coverage probe** to compare a 100-item first-page request with a traversal at 50 items per page. The probe continues past a positive reported total until an empty page or a safety limit. The summary reports page counts, whether a positive total was exceeded, purchase-date ordering, and whether *We Are Legion (We Are Bob)* appeared on the first page or only in the traversal. A reported total of zero may mean the field was absent; the SDK cannot distinguish these cases.
 
-The coverage check makes read-only Audible library requests, but the preceding Quick Sync changes library records and can start downloads. The report does not list titles or ASINs. Reaching an empty page is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
-
-Ownership counts include only existing books; orphaned ownership rows are counted separately. API-to-ownership differences are omitted if coverage is incomplete or an item lacks an ID.
+The probe makes read-only Audible library requests through the app's connected account and does not change library records or start downloads. It does not list titles or ASINs. Reaching an empty page is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
 
 Use **Copy result** to copy the probe output or error for troubleshooting.
 

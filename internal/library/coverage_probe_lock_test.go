@@ -8,9 +8,6 @@ import (
 
 func TestLibraryCoverageProbeExcludesSync(t *testing.T) {
 	service := NewSyncService(nil, nil, "")
-	if _, err := service.QuickSyncForLibraryCoverageProbe(context.Background()); !errors.Is(err, ErrSyncInProgress) {
-		t.Fatalf("probe sync without lock error = %v, want %v", err, ErrSyncInProgress)
-	}
 	if !service.BeginLibraryCoverageProbe() {
 		t.Fatal("first coverage probe should acquire the lock")
 	}
