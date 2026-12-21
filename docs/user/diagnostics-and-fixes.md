@@ -44,6 +44,8 @@ On the Diagnostics page, run **Audible library coverage probe** to compare a 100
 
 The probe makes read-only Audible library requests through the app's connected account and does not change library records or start downloads. It does not list titles or ASINs. Reaching an empty page is not proof of complete ownership coverage. Preorder visibility and delayed/backdated additions are not tested by this snapshot.
 
+Use **Copy result** to copy the probe output or error for troubleshooting.
+
 ## If A Destination Keeps Failing
 
 1. Disable that destination temporarily.

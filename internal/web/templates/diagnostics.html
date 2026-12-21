@@ -156,6 +156,7 @@
                     <div class="card-head" style="display:flex;align-items:center;gap:.6rem;margin-bottom:.6rem">
                         <h3 style="font-size:.95rem;font-weight:600;margin:0">Audible library coverage probe</h3>
                         <span class="right" style="margin-left:auto">
+                            <span id="diag-coverage-copy" hidden><button type="button" class="btn btn-ghost btn-small" onclick="diagCopyLibraryCoverage(this)">Copy result</button></span>
                             <button type="button" class="btn btn-ghost btn-small" id="diag-coverage-btn" onclick="diagRunLibraryCoverageProbe()">Run probe</button>
                         </span>
                     </div>
@@ -329,9 +330,11 @@ function diagProbeASIN(evt) {
 
 function diagRunLibraryCoverageProbe() {
     var btn = document.getElementById('diag-coverage-btn');
+    var copyBtn = document.getElementById('diag-coverage-copy');
     var out = document.getElementById('diag-coverage-result');
     btn.disabled = true;
     btn.textContent = 'Probing…';
+    copyBtn.hidden = true;
     out.textContent = 'Querying Audible page size and full pagination; this may take a while.';
     apiFetch('/api/diagnostics/library-coverage', { method: 'POST' }).then(function(r) {
         return r.json().then(function(data) {
@@ -345,6 +348,14 @@ function diagRunLibraryCoverageProbe() {
     }).finally(function() {
         btn.disabled = false;
         btn.textContent = 'Run probe';
+        copyBtn.hidden = false;
+    });
+}
+
+function diagCopyLibraryCoverage(btn) {
+    var result = document.getElementById('diag-coverage-result').textContent;
+    diagWriteClipboard(result).then(function(ok) {
+        diagFlashCopy(btn, ok ? 'Copied' : 'Copy failed', ok);
     });
 }
 
