@@ -38,6 +38,8 @@ When one book is missing:
 
 Use after changing path mapping, library IDs, or moving files.
 
+In **ASIN lookup**, enable the full paginated Library list check to compare per-title lookup results with the list endpoint and local database. It makes additional read-only Audible requests. A missing match is inconclusive when the API reports a total of zero.
+
 ## If A Destination Keeps Failing
 
 1. Disable that destination temporarily.

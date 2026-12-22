@@ -1731,18 +1731,73 @@ func (s *Server) handleDiagnosticsLogsSSE(c *gin.Context) {
 // applies server-side filters the item endpoint doesn't, so a title can probe
 // fine here yet never appear in a sync.
 type diagnosticsAccountProbe struct {
-	AccountID          string `json:"account_id"`
-	AccountName        string `json:"account_name"`
-	Found              bool   `json:"found"`
-	Error              string `json:"error,omitempty"`
-	Title              string `json:"title,omitempty"`
-	ContentType        string `json:"content_type,omitempty"`
-	FormatType         string `json:"format_type,omitempty"`
-	DeliveryType       string `json:"delivery_type,omitempty"`
-	Downloadable       bool   `json:"downloadable"`
-	Entitled           bool   `json:"entitled"`
-	EntitlementChecked bool   `json:"entitlement_checked"`
-	EntitleError       string `json:"entitle_error,omitempty"`
+	AccountID          string                      `json:"account_id"`
+	AccountName        string                      `json:"account_name"`
+	Found              bool                        `json:"found"`
+	Error              string                      `json:"error,omitempty"`
+	Title              string                      `json:"title,omitempty"`
+	ContentType        string                      `json:"content_type,omitempty"`
+	FormatType         string                      `json:"format_type,omitempty"`
+	DeliveryType       string                      `json:"delivery_type,omitempty"`
+	PurchaseDate       string                      `json:"purchase_date,omitempty"`
+	ReleaseDate        string                      `json:"release_date,omitempty"`
+	APIIsDownloadable  bool                        `json:"api_is_downloadable"`
+	Downloadable       bool                        `json:"downloadable"`
+	Entitled           bool                        `json:"entitled"`
+	EntitlementChecked bool                        `json:"entitlement_checked"`
+	EntitleError       string                      `json:"entitle_error,omitempty"`
+	LibraryList        *diagnosticsASINLibraryList `json:"library_list,omitempty"`
+}
+
+type diagnosticsASINLibraryList struct {
+	Checked              bool   `json:"checked"`
+	Found                bool   `json:"found"`
+	ReturnedItems        int    `json:"returned_items"`
+	ReportedTotal        int    `json:"reported_total"`
+	EndedAtEmptyPage     bool   `json:"ended_at_empty_page"`
+	ReportedTotalReached bool   `json:"reported_total_reached"`
+	Error                string `json:"error,omitempty"`
+	Title                string `json:"title,omitempty"`
+	ContentType          string `json:"content_type,omitempty"`
+	FormatType           string `json:"format_type,omitempty"`
+	DeliveryType         string `json:"delivery_type,omitempty"`
+	PurchaseDate         string `json:"purchase_date,omitempty"`
+	ReleaseDate          string `json:"release_date,omitempty"`
+	APIIsDownloadable    bool   `json:"api_is_downloadable"`
+	Downloadable         bool   `json:"downloadable"`
+}
+
+func probeDiagnosticsASINLibraryList(ctx context.Context, client *audible.Client, asin string) *diagnosticsASINLibraryList {
+	result := &diagnosticsASINLibraryList{Checked: true}
+	groups := append([]string(nil), audible.DefaultResponseGroups...)
+	groups = append(groups, "relationships")
+	books, total, err := library.FetchEntireLibraryWithTotal(ctx, client, groups)
+	result.ReturnedItems = len(books)
+	if total > 0 {
+		result.ReportedTotal = total
+	}
+	result.EndedAtEmptyPage = err == nil
+	result.ReportedTotalReached = total > 0 && len(books) >= total
+	if err != nil {
+		webLog.Warn().Err(err).Msg("ASIN diagnostic library-list scan failed")
+		result.Error = "Library list scan failed; check application logs."
+	}
+	for _, book := range books {
+		if !strings.EqualFold(library.LibraryBookID(book), asin) {
+			continue
+		}
+		result.Found = true
+		result.Title = book.Title
+		result.ContentType = book.ContentType
+		result.FormatType = book.FormatType
+		result.DeliveryType = book.ContentDeliveryType
+		result.PurchaseDate = book.PurchaseDate
+		result.ReleaseDate = book.ReleaseDate
+		result.APIIsDownloadable = book.IsDownloadable
+		result.Downloadable = book.Downloadable()
+		break
+	}
+	return result
 }
 
 // handleDiagnosticsASINProbe checks one ASIN against every connected account
@@ -1776,6 +1831,9 @@ func (s *Server) handleDiagnosticsASINProbe(c *gin.Context) {
 				p.ContentType = item.ContentType
 				p.FormatType = item.FormatType
 				p.DeliveryType = item.ContentDeliveryType
+				p.PurchaseDate = item.PurchaseDate
+				p.ReleaseDate = item.ReleaseDate
+				p.APIIsDownloadable = item.IsDownloadable
 				p.Downloadable = item.Downloadable()
 				if c.Query("check_license") == "true" {
 					p.EntitlementChecked = true
@@ -1787,6 +1845,11 @@ func (s *Server) handleDiagnosticsASINProbe(c *gin.Context) {
 				}
 			}
 			cancel()
+			if c.Query("check_library_list") == "true" {
+				listCtx, listCancel := context.WithTimeout(ctx, 120*time.Second)
+				p.LibraryList = probeDiagnosticsASINLibraryList(listCtx, acct.Client, asin)
+				listCancel()
+			}
 			probes = append(probes, p)
 		}
 	}

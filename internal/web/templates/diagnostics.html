@@ -143,12 +143,13 @@
                     <div class="card-head" style="display:flex;align-items:center;gap:.6rem;margin-bottom:.6rem">
                         <h3 style="font-size:.95rem;font-weight:600;margin:0">ASIN lookup</h3>
                     </div>
-                    <p class="muted" style="font-size:.78rem;margin:0 0 .5rem">Checks a title against every connected Audible account (live API) and the local database. Use when a book you own isn't showing up after a sync.</p>
+                    <p class="muted" style="font-size:.78rem;margin:0 0 .5rem">Checks a title against every connected Audible account (live API) and the local database. Optionally scans the full paginated Library list to compare list visibility with the per-title lookup.</p>
                     <form onsubmit="diagProbeASIN(event)" style="display:flex;gap:.4rem;margin-bottom:.6rem">
-                        <input class="input" type="text" id="diag-asin-input" placeholder="e.g. B07K6WYTMV" style="flex:1;font-family:ui-monospace,monospace" required pattern="[A-Za-z0-9]{8,14}">
+                        <input class="input" type="text" id="diag-asin-input" value="B0HRJZ5BH1" style="flex:1;font-family:ui-monospace,monospace" required pattern="[A-Za-z0-9]{8,14}">
                         <button type="submit" class="btn btn-secondary btn-small" id="diag-asin-btn">Look up</button>
                     </form>
                     <label class="muted" style="display:block;font-size:.78rem;margin-bottom:.6rem"><input type="checkbox" id="diag-check-license"> Request a download license too. This sends an additional request to Audible.</label>
+                    <label class="muted" style="display:block;font-size:.78rem;margin-bottom:.6rem"><input type="checkbox" id="diag-check-library-list" checked> Also scan the full paginated Library list. This is read-only but makes additional rate-limited Audible requests.</label>
                     <div id="diag-asin-result" style="font-size:.8rem"></div>
                 </div>
 
@@ -271,9 +272,13 @@ function diagProbeASIN(evt) {
     if (!asin) return;
     btn.disabled = true;
     btn.textContent = 'Looking up…';
-    out.innerHTML = '<div class="muted">Querying Audible per account…</div>';
+    var checkLibraryList = document.getElementById('diag-check-library-list').checked;
+    out.innerHTML = '<div class="muted">' + (checkLibraryList ? 'Querying Audible per-title endpoints and scanning each full library list…' : 'Querying Audible per-title endpoints…') + '</div>';
     var checkLicense = document.getElementById('diag-check-license').checked;
-    fetch('/api/diagnostics/asin/' + encodeURIComponent(asin) + (checkLicense ? '?check_license=true' : '')).then(function(r) {
+    var query = [];
+    if (checkLicense) query.push('check_license=true');
+    if (checkLibraryList) query.push('check_library_list=true');
+    fetch('/api/diagnostics/asin/' + encodeURIComponent(asin) + (query.length ? '?' + query.join('&') : '')).then(function(r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
     }).then(function(d) {
@@ -297,10 +302,31 @@ function diagProbeASIN(evt) {
                 html += '<span style="color:var(--success,#5cb85c)">in library</span>: ' + esc(a.title);
                 html += '<div class="muted" style="margin-top:.2rem">content type: <code>' + esc(a.content_type || '—') + '</code>'
                      + ' · format: <code>' + esc(a.format_type || '—') + '</code>'
-                     + ' · delivery: <code>' + esc(a.delivery_type || '—') + '</code></div>';
+                     + ' · delivery: <code>' + esc(a.delivery_type || '—') + '</code>'
+                     + ' · purchase date: ' + esc(a.purchase_date || '—')
+                     + ' · release date: ' + esc(a.release_date || '—')
+                     + ' · API is_downloadable: ' + (a.api_is_downloadable ? 'true' : 'false') + '</div>';
                 html += '<div style="margin-top:.2rem">downloadable: ' + (a.downloadable ? '✓' : '✗')
                      + ' · download license: ' + (!a.entitlement_checked ? 'not requested' : (a.entitle_error ? ('✗ <span class="muted">' + esc(a.entitle_error) + '</span>') : (a.entitled ? '✓' : '✗'))) + '</div>';
-                html += '<div class="muted" style="margin-top:.2rem">If this shows "in library" but the title never appears after a sync, the account\'s library LIST endpoint is filtering it out server-side — report the content type above.</div>';
+            }
+            if (a.library_list) {
+                var list = a.library_list;
+                html += '<div class="muted" style="margin-top:.3rem"><b>Paginated Library list:</b> ' + (list.found ? 'found' : 'not found in returned pages')
+                     + ' · ' + list.returned_items + ' items returned · reported total ' + list.reported_total
+                     + ' · ' + (list.ended_at_empty_page ? 'ended at empty page' : 'did not reach an empty page') + '</div>';
+                if (list.error) {
+                    html += '<div style="color:var(--error,#f44336)">' + esc(list.error) + '</div>';
+                }
+                if (list.found) {
+                    html += '<div class="muted">List item: ' + esc(list.title)
+                         + ' · purchase date: ' + esc(list.purchase_date || '—')
+                         + ' · release date: ' + esc(list.release_date || '—')
+                         + ' · content type: <code>' + esc(list.content_type || '—') + '</code>'
+                         + ' · API is_downloadable: ' + (list.api_is_downloadable ? 'true' : 'false')
+                         + ' · app downloadable: ' + (list.downloadable ? 'true' : 'false') + '</div>';
+                } else if (!list.ended_at_empty_page || list.reported_total === 0 || !list.reported_total_reached) {
+                    html += '<div class="muted">No match is inconclusive: pagination or the reported total did not establish complete list coverage.</div>';
+                }
             }
             html += '</div>';
         });
