@@ -164,6 +164,62 @@ func TestSyncPartialBookWriteRetainsDiscoveriesAndSkipsPruning(t *testing.T) {
 	}
 }
 
+func TestSyncTracksNonDownloadableUpcomingTitle(t *testing.T) {
+	ctx := context.Background()
+	service := newTestSyncService(t)
+	credentials, err := json.Marshal(syncLicenseTestCredentials(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := &database.AudibleAccount{ID: "preorder-account", Marketplace: "us", Credentials: credentials, Enabled: true}
+	if err := service.db.CreateAudibleAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	purchaseDate := time.Now().AddDate(0, -2, 0).UTC().Truncate(time.Second)
+	releaseDate := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	body, err := json.Marshal(map[string]any{
+		"items": []map[string]string{{
+			"asin": "B000000074", "title": "Upcoming periodical", "content_type": "periodical",
+			"purchase_date": purchaseDate.Format(time.RFC3339), "release_date": releaseDate.Format("2006-01-02"),
+		}},
+		"total_results": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`{"items":[],"total_results":1}`))
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer upstream.Close()
+	accounts := NewAccountManager(ctx, service.db, nil)
+	service.SetAccountManager(accounts)
+	accounts.ClientForAccount(account.ID).SetAPIEndpoint(upstream.URL)
+
+	added, err := service.doAudibleSync(ctx, &database.SyncHistory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 {
+		t.Fatalf("sync added %d titles, want 1", added)
+	}
+	book, err := service.db.GetBookByASIN(ctx, "B000000074")
+	if err != nil || book == nil {
+		t.Fatalf("tracked preorder = %+v, error %v", book, err)
+	}
+	if book.Status != database.BookStatusUnavailable || book.PurchaseDate.IsZero() || book.ReleaseDate.IsZero() {
+		t.Fatalf("tracked preorder = %+v; want unavailable with purchase and release dates", book)
+	}
+	owners, err := service.db.GetBookAccountsForASINs(ctx, []string{book.ASIN})
+	if err != nil || len(owners[book.ASIN]) != 1 || owners[book.ASIN][0] != account.ID {
+		t.Fatalf("tracked preorder owners = %v, error %v", owners[book.ASIN], err)
+	}
+}
+
 func TestSyncRestoresPreviouslyNonDownloadableLecture(t *testing.T) {
 	ctx := context.Background()
 	service := newTestSyncService(t)
